@@ -75,6 +75,10 @@ app.get('/host', async (c) => {
   const status = await tokenStatus(c.env)
   let message = c.req.query('msg') ?? null
   let session: Session | null = null
+  // どのアカウントで連携しているかを出す。取れなくてもホスト画面は開く
+  const me = status.connected
+    ? api<{ id: string; display_name: string | null }>(c.env, 'GET', '/me').catch(() => null)
+    : null
   if (status.connected) {
     session = await ensureSession(c.env).catch((e) => {
       message = `準備できませんでした（${e.message}）`
@@ -90,11 +94,13 @@ app.get('/host', async (c) => {
     qr.make()
     qrSvg = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true })
   }
+  const account = await me
   const latest = await tokenStatus(c.env) // 準備中に連携切れが分かった場合に反映
   return c.html(
     <HostPage
       connected={latest.connected}
       authorizedAt={latest.authorizedAt}
+      account={account}
       session={session}
       shareUrl={shareUrl}
       qrSvg={qrSvg}

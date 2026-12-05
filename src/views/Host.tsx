@@ -5,6 +5,7 @@ import { Layout } from './Layout'
 type HostProps = {
   connected: boolean
   authorizedAt?: number
+  account: { id: string; display_name: string | null } | null
   session: Session | null
   shareUrl: string | null
   qrSvg: string | null
@@ -150,6 +151,14 @@ export const HostPage = (p: HostProps) => (
                 <button class="danger wide">共有 URL を作り直す</button>
                 <small class="muted">前の URL と QR は使えなくなります。デフォルト曲はそのまま残ります</small>
               </form>
+              <p class="muted">
+                Spotify のアカウント:{' '}
+                {!p.account
+                  ? '—'
+                  : p.account.display_name && p.account.display_name !== p.account.id
+                    ? `${p.account.display_name}（${p.account.id}）`
+                    : p.account.id}
+              </p>
               <p class="muted">
                 Spotify の連携日: {p.authorizedAt ? fmtDate(p.authorizedAt) : '—'}（6か月で切れるので、その前に連携し直す）
               </p>
