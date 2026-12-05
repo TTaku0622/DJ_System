@@ -87,12 +87,14 @@ app.get('/host', async (c) => {
   }
   let shareUrl: string | null = null
   let qrSvg: string | null = null
+  let qrImage: string | null = null
   if (session) {
     shareUrl = `${baseUrl(c)}/s/${session.id}`
     const qr = qrcode(0, 'M')
     qr.addData(shareUrl)
     qr.make()
     qrSvg = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true })
+    qrImage = qr.createDataURL(16, 4) // 保存用（GIF）。余白は QR の決まりどおり4マス
   }
   const account = await me
   const latest = await tokenStatus(c.env) // 準備中に連携切れが分かった場合に反映
@@ -104,6 +106,7 @@ app.get('/host', async (c) => {
       session={session}
       shareUrl={shareUrl}
       qrSvg={qrSvg}
+      qrImage={qrImage}
       message={message}
     />,
   )

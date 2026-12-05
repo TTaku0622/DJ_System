@@ -9,6 +9,7 @@ type HostProps = {
   session: Session | null
   shareUrl: string | null
   qrSvg: string | null
+  qrImage: string | null
   message: string | null
 }
 
@@ -65,6 +66,11 @@ export const HostPage = (p: HostProps) => (
             <section class="card stack share">
               <h2>共有</h2>
               <div class="qr">{raw(p.qrSvg ?? '')}</div>
+              {p.qrImage && (
+                <a class="button" href={p.qrImage} download="dj-system-qr.gif">
+                  QR を画像で保存
+                </a>
+              )}
               <div class="copy-row">
                 <input readonly value={p.shareUrl ?? ''} id="share-url" />
                 <button type="button" class="ghost" data-copy="share-url">
