@@ -41,23 +41,38 @@ const hostOf = (c: Context<AppEnv>) => c.get('host')!
 
 app.get('/', (c) => c.html(<MessagePage title="DJ" message="共有された URL から開いてください。" />))
 
+// cookie に署名する鍵が無いと、ログインした瞬間に落ちて何度やっても入れない。入れ忘れに気づけるよう先に止める
+const NO_SECRET = 'SESSION_SECRET が入っていません。README の「本番」の手順で npx wrangler secret put SESSION_SECRET をしてください'
+
 // ログインしていなくても開けるのは、ホスト画面（ログインの案内が出る）とログインだけ
 app.use('/host/*', async (c, next) => {
+  if (!c.env.SESSION_SECRET) return c.text(NO_SECRET, 500)
   const host = await currentHost(c)
   c.set('host', host)
+  const isApi = c.req.path.startsWith('/host/api/')
   if (!host && c.req.path !== '/host' && c.req.path !== '/host/login') {
-    return c.req.path.startsWith('/host/api/') ? c.json({ error: 'ログインし直してください' }, 401) : c.redirect('/host')
+    return isApi ? c.json({ error: 'ログインし直してください' }, 401) : c.redirect('/host')
+  }
+  // 同じブラウザで別の人がログインし直したあと、開いたままの前の画面から、今ログインしている人のデータを変えさせない。
+  // ログアウトも照合する（よそのサイトのフォームから勝手にログアウトさせられないように）
+  if (host && c.req.method === 'POST') {
+    const from = isApi ? c.req.header('x-host') : (await c.req.formData().catch(() => null))?.get('host')
+    if (from !== host.id) {
+      const msg = '別のアカウントでログインし直されていたので、画面を開き直しました。もう一度操作してください'
+      return isApi ? c.json({ error: msg }, 409) : c.redirect('/host?msg=' + encodeURIComponent(msg))
+    }
   }
   return next()
 })
 
-// 共有中のセッションがなければ作る。設定（シャッフル・自動再開・タイトル）は前回のものを引き継ぐ。
+// 共有中のセッションがなければ作る。設定（シャッフル・自動再開・タイトル）は前回（直前に閉じたもの）から引き継ぐ。
+// 作った順で選ぶと、claim-legacy.sh が閉じたログイン時の使い捨ての URL（前の URL より後に作られた）を選んでしまう。
 // 最後に再生を見た時刻と端末も引き継ぐ（URL を作り直した直後、ゲストが誰も開いていなくても Cron が見張れるように）
 async function ensureSession(env: Env, hostId: string): Promise<Session> {
   const active = await hostSession(env, hostId)
   if (active) return active
   const last = await env.DB.prepare(
-    'SELECT shuffle, auto_resume, title, last_seen_playing_at, last_device_id FROM sessions WHERE host_id = ? ORDER BY created_at DESC LIMIT 1',
+    'SELECT shuffle, auto_resume, title, last_seen_playing_at, last_device_id FROM sessions WHERE host_id = ? ORDER BY ended_at DESC LIMIT 1',
   ).bind(hostId).first<Pick<Session, 'shuffle' | 'auto_resume' | 'title' | 'last_seen_playing_at' | 'last_device_id'>>()
   // playlist_id / playlist_name は以前プレイリストを使っていたころの列。今は使わない。
   // 同時に開かれて先に作られていたら（共有中は1人1つの決まりで）入らないので、そちらを使う
@@ -114,16 +129,17 @@ app.get('/host/login', (c) => {
 // Spotify から戻ってきたところ。state の cookie で、自分で始めたログインだけを受け付ける
 // （よそのサイトから別の人のアカウントでログインさせられないように）
 app.get('/callback', async (c) => {
+  if (!c.env.SESSION_SECRET) return c.text(NO_SECRET, 500)
   const state = getCookie(c, 'oauth_state')
   deleteCookie(c, 'oauth_state', { path: '/' })
   const code = c.req.query('code')
   if (!state || state !== c.req.query('state') || !code) {
     return c.html(<MessagePage title="ログインできませんでした" message="もう一度ホスト画面からやり直してください。" />, 400)
   }
-  let result: Awaited<ReturnType<typeof login>>
+  let hostId: string
   try {
     // ログインを始めたときと同じ戻り先を渡す（TryCloudflare 経由なら https://…trycloudflare.com/callback）
-    result = await login(c.env, code, `${baseUrl(c)}/callback`)
+    hostId = await login(c.env, code, `${baseUrl(c)}/callback`)
   } catch (e) {
     if (!(e instanceof SpotifyError)) throw e
     console.error('spotify login failed', e)
@@ -133,18 +149,15 @@ app.get('/callback', async (c) => {
     return c.redirect('/host?msg=' + encodeURIComponent(`ログインできませんでした。${reason}`))
   }
   // Lax: Spotify から戻ったときも送られる。よそのサイトからの POST には付かないのでホスト操作は送らせられない
-  await setSignedCookie(c, 'host', result.id, c.env.SESSION_SECRET, {
+  await setSignedCookie(c, 'host', hostId, c.env.SESSION_SECRET, {
     httpOnly: true,
     sameSite: 'Lax',
     secure: isHttps(c),
     path: '/',
     maxAge: 60 * 60 * 24 * 90,
   })
-  invalidatePlayback(result.id)
-  const msg = result.legacy === 'failed'
-    ? 'ログインしました。前のデータ（1人用だったころのデフォルト曲・共有 URL）を引き継げるか確かめられませんでした。前に連携していた人は、少し待ってからログインし直してください'
-    : 'ログインしました'
-  return c.redirect('/host?msg=' + encodeURIComponent(msg))
+  invalidatePlayback(hostId)
+  return c.redirect('/host?msg=' + encodeURIComponent('ログインしました'))
 })
 
 app.post('/host/logout', (c) => {
@@ -161,6 +174,9 @@ app.post('/host/session/play', async (c) => {
     invalidatePlayback(host.id)
     const pb = await playback(c.env, host.id)
     await startDefaults(c.env, session, pb.deviceId ?? session.last_device_id)
+    // 手で流したときだけ Cron が見張る対象に入れる（ゲストが誰も画面を開いていなくても、流し終えたら流し直せるように）。
+    // 自動再開のたびに書くと、鳴らないまま「10分以上止まっていたら触らない」が効かず、一晩じゅう流し直し続ける
+    await c.env.DB.prepare('UPDATE sessions SET last_seen_playing_at = ? WHERE id = ?').bind(Date.now(), session.id).run()
   } catch (e) {
     if (e instanceof Error && e.message === 'NO_DEFAULTS') msg = 'デフォルト曲がまだありません。曲を追加してから押してください'
     else if (e instanceof SpotifyError && e.reason === 'NOT_CONNECTED') msg = 'Spotify の連携が切れています。連携し直してください'
@@ -351,14 +367,14 @@ export default {
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(
       (async () => {
-        // 連携が生きているホストの、ここ12時間に再生していたセッションだけ見る
-        // （使っていない人の Spotify まで毎分聞いて、回数の枠を減らさないように）
+        // 連携が生きているホストの共有中のセッションを、毎分ぜんぶ見る（1ホスト1つ）。Spotify アプリ側で流し始めて
+        // ゲストが誰も開いていなくても見張れるように。ホストは多くても6人（Spotify の開発モードの上限）なので1分に6回まで
         const { results } = await env.DB.prepare(
-          `SELECT s.* FROM sessions s JOIN hosts h ON h.id = s.host_id
-           WHERE s.ended_at IS NULL AND h.refresh_token IS NOT NULL AND s.last_seen_playing_at > ?`,
-        ).bind(Date.now() - 12 * 60 * 60_000).all<Session>()
+          `SELECT s.* FROM sessions s JOIN hosts h ON h.id = s.host_id WHERE s.ended_at IS NULL AND h.refresh_token IS NOT NULL`,
+        ).all<Session>()
         await Promise.all(
-          results.map(async (s) => syncSession(env, s, await playback(env, s.host_id)).catch((e) => console.error('cron failed', e))),
+          // 1人の失敗でほかのホストの自動再開が止まらないよう、ホストごとに失敗を受け止める
+          results.map((s) => playback(env, s.host_id).then((pb) => syncSession(env, s, pb)).catch((e) => console.error('cron failed', e))),
         )
       })().catch((e) => console.error('cron failed', e)),
     )

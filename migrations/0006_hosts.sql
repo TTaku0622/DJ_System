@@ -10,7 +10,7 @@ CREATE TABLE hosts (
   created_at INTEGER NOT NULL
 );
 
--- host_id が '' の行は、1人用だったころのデータ。前に連携していた Spotify アカウントでログインした人に引き継ぐ
+-- host_id が '' の行は、1人用だったころのデータ。scripts/claim-legacy.sh で、そのとき連携していた Spotify アカウントのものにする
 ALTER TABLE sessions ADD COLUMN host_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX sessions_host ON sessions (host_id, created_at);
 

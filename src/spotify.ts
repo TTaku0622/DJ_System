@@ -79,11 +79,8 @@ async function tokenRequest(env: Env, body: Record<string, string>): Promise<Res
   })
 }
 
-// 1人用だったころのデータの引き継ぎ: claimed 引き継いだ / skip 引き継ぐものが無い・別の人 / failed 確かめられなかった
-export type LegacyClaim = 'claimed' | 'skip' | 'failed'
-
 // ログイン（＝連携）。その人の Spotify を操作する鍵を保存し、ホストの ID（Spotify のユーザー ID）を返す
-export async function login(env: Env, code: string, redirectUri: string): Promise<{ id: string; legacy: LegacyClaim }> {
+export async function login(env: Env, code: string, redirectUri: string): Promise<string> {
   const res = await tokenRequest(env, { grant_type: 'authorization_code', code, redirect_uri: redirectUri })
   if (!res.ok) throw new SpotifyError(res.status, await res.text())
   const json = await res.json<{ access_token: string; refresh_token: string; expires_in: number }>()
@@ -98,51 +95,7 @@ export async function login(env: Env, code: string, redirectUri: string): Promis
      ON CONFLICT (id) DO UPDATE SET display_name = excluded.display_name, access_token = excluded.access_token,
        refresh_token = excluded.refresh_token, expires_at = excluded.expires_at, authorized_at = excluded.authorized_at`,
   ).bind(id, display_name ?? '', json.access_token, json.refresh_token, now + json.expires_in * 1000, now, now).run()
-  const legacy = await claimLegacy(env, id).catch((e): LegacyClaim => {
-    console.error('legacy claim failed', e)
-    return 'failed'
-  })
-  return { id, legacy }
-}
-
-// 1人用だったころのデータ（host_id が ''）を、そのとき連携していた Spotify アカウントでログインした人に引き継ぐ。
-// 確かめられなかったとき（failed）は host_token を残すので、次にログインしたときにもう一度試す
-async function claimLegacy(env: Env, hostId: string): Promise<LegacyClaim> {
-  const old = await env.DB.prepare('SELECT access_token, refresh_token, expires_at FROM host_token WHERE id = 1')
-    .first<{ access_token: string; refresh_token: string; expires_at: number }>()
-  if (!old) return 'skip'
-  let token = old.access_token
-  if (old.expires_at < Date.now() + 60_000) {
-    const res = await tokenRequest(env, { grant_type: 'refresh_token', refresh_token: old.refresh_token })
-    // 400（invalid_grant）は前の連携が失効していて、もう誰のものか確かめられない
-    // shortcut: そのときは前のデータを引き継がずに残す。要るなら D1 で host_id を手で書き換える
-    if (res.status === 400) return 'skip'
-    if (!res.ok) return 'failed'
-    const json = await res.json<{ access_token: string; refresh_token?: string; expires_in: number }>()
-    token = json.access_token
-    // Spotify が鍵を入れ替えると古い鍵は使えなくなる。保存し直さないと、次に試せなくなる
-    await env.DB.prepare('UPDATE host_token SET access_token = ?, refresh_token = ?, expires_at = ? WHERE id = 1')
-      .bind(token, json.refresh_token ?? old.refresh_token, Date.now() + json.expires_in * 1000).run()
-  }
-  const res = await request(`${API}/me`, { headers: { Authorization: `Bearer ${token}` } })
-  // 混み合い（429）と Spotify 側の不調（5xx）だけ、あとで試し直せる。403（User Management から外れた）などは何度試しても同じ
-  if (!res.ok) return res.status === 429 || res.status >= 500 ? 'failed' : 'skip'
-  if ((await res.json<{ id: string }>()).id !== hostId) return 'skip'
-  const now = Date.now()
-  await env.DB.batch([
-    // 引き継ぐ前に自分のセッションができていたら（前の引き継ぎに失敗して、新しい URL を配ったあと）、
-    // 画面に出ているそちらを残して前の URL を閉じる。共有中の URL は1つにする（自動再開が2回動かないように）
-    env.DB.prepare(
-      `UPDATE sessions SET ended_at = ? WHERE host_id = '' AND ended_at IS NULL
-       AND EXISTS (SELECT 1 FROM sessions WHERE host_id = ? AND ended_at IS NULL)`,
-    ).bind(now, hostId),
-    env.DB.prepare(`UPDATE sessions SET host_id = ? WHERE host_id = ''`).bind(hostId),
-    // 自分ですでに入れていた曲と重なる分は、引き継がずに残す
-    env.DB.prepare(`UPDATE OR IGNORE default_tracks SET host_id = ? WHERE host_id = ''`).bind(hostId),
-    env.DB.prepare('DELETE FROM host_token WHERE id = 1'),
-  ])
-  console.log('legacy data claimed')
-  return 'claimed'
+  return id
 }
 
 type Tokens = Pick<Host, 'access_token' | 'refresh_token' | 'expires_at'>

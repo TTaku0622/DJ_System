@@ -34,7 +34,6 @@ npm run tunnel
 2. その人に `https://dj-system.<アカウント>.workers.dev/host`（テストなら `https://xxxx.trycloudflare.com/host`。このときは Dashboard の Redirect URIs に `https://xxxx.trycloudflare.com/callback` を足して Save。起動し直すと URL が変わるので毎回）を送る
 3. その人が「Spotify でログイン」→ デフォルト曲を選んで共有。共有 URL・デフォルト曲・設定はその人の分だけで、自分の分とは混ざらない
 - 同じブラウザで別の人がログインするときは、Spotify の確認画面で「別のアカウント」を選ぶ（ホスト画面の「ログアウト」でも抜けられる）
-- 1人用だったころのデータ（デフォルト曲・共有中の URL）は、そのとき連携していた Spotify アカウントで最初にログインしたときに、その人のものとして引き継がれる
 
 ## 本番（Cloudflare Workers）
 ```sh
@@ -48,7 +47,14 @@ npm run deploy
 ```
 更新するときは、`migrations/` が増えていたら先に `npm run db:migrate:remote` をしてから `npm run deploy` する。
 
-1人用（鍵つき URL）の版から上げるときは、`migrations/0006_hosts.sql` を当ててから、前に連携していた Spotify アカウントで `/host` にログインするまでの間、前の共有 URL は使えない（ゲスト画面に「連携が切れています」と出て、自動再開も止まる）。イベントのない時間に上げて、上げたらすぐログインする。ログインすると前の共有 URL・タイトル・デフォルト曲がそのアカウントに引き継がれる。
+1人用（鍵つき URL）の版から上げるときは、イベントのない時間に次の順で続けて行う。
+1. `npx wrangler secret put SESSION_SECRET`（`openssl rand -hex 32` で作る。入れないとホスト画面とログインがエラーになる）
+2. `npm run db:migrate:remote`（前の版のコードは、このあとも動く）
+3. `npm run deploy`
+4. 前に連携していた Spotify アカウントで `/host` にログインする（新しい共有 URL が出るが、5 で前のものに戻る）
+5. `sh scripts/claim-legacy.sh <SpotifyのユーザーID>`（ID はホスト画面の「Spotify のアカウント」の括弧の中）。前のデータ（共有 URL・タイトル・デフォルト曲）がそのアカウントに付け替わる。ログインしていない ID では何もしない
+
+3〜5 の数分間は、前の共有 URL に「連携が切れています」と出る。GitHub からの自動反映（下の Builds）をつないでいると main への merge が 3 になるので、1〜2 を merge の前に済ませておく。
 
 本番のホスト画面は `https://dj-system.<アカウント>.workers.dev/host`。
 GitHub に push して自動で反映したい場合は、Cloudflare ダッシュボードの Workers → 設定 → Builds でこのリポジトリをつなぐ。

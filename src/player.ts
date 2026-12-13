@@ -5,7 +5,7 @@ import { api, Env, SpotifyError, toTrack, Track } from './spotify'
 
 export type Session = {
   id: string
-  host_id: string // '' は1人用だったころの、まだ誰にも引き継がれていないセッション
+  host_id: string // '' は1人用だったころのセッション（scripts/claim-legacy.sh で持ち主に付け替える）
   playlist_id: string
   playlist_name: string
   title: string
@@ -207,8 +207,6 @@ export async function startDefaults(env: Env, session: Session, deviceId: string
   await api(env, host, 'PUT', `/me/player/play${device ? `?${device}` : ''}`, { uris })
   // 再生前は端末が止まっていてシャッフル設定に失敗することがあるので、再生後にもう一度
   if (!shuffleSet) await api(env, host, 'PUT', shuffle).catch(() => {})
-  // Cron が見張る対象に入れる（ゲストが誰も画面を開いていなくても、流し終えたら流し直せるように）
-  await env.DB.prepare('UPDATE sessions SET last_seen_playing_at = ? WHERE id = ?').bind(Date.now(), session.id).run()
   invalidatePlayback(host)
 }
 

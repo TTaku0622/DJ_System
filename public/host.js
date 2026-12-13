@@ -1,3 +1,6 @@
+// どのホストの画面か（サーバーが今ログインしている人と比べる。Host.tsx の HostField と同じ）
+const HOST = document.currentScript?.dataset.host ?? ''
+
 // ホスト画面: 共有 URL のコピー
 document.querySelectorAll('[data-copy]').forEach((button) => {
   button.addEventListener('click', async () => {
@@ -70,10 +73,12 @@ if (defaults) {
 
   async function call(path, body) {
     const res = await fetch(path, body
-      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Host': HOST }, body: JSON.stringify(body) }
       : { cache: 'no-store' }).catch(() => null)
     if (!res) throw new Error('通信できていません。電波を確かめてください')
     const json = await res.json().catch(() => ({}))
+    // 別の人がこのブラウザでログインし直していた: この画面のままでは何度押しても断られるので、開き直して知らせる
+    if (res.status === 409) location.href = '/host?msg=' + encodeURIComponent(json.error || '')
     if (!res.ok) throw new Error(json.error || 'エラーが起きました')
     return json
   }

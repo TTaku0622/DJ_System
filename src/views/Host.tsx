@@ -16,9 +16,14 @@ type HostProps = {
 const fmtDate = (ms: number) =>
   new Date(ms).toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric' })
 
+// どのホストの画面から送ったか。同じブラウザで別の人がログインし直したあと、開いたままの前の画面から
+// その人のデータを変えないよう、サーバーが今ログインしている人と比べる
+const HostField = (p: { id: string | undefined }) => <input type="hidden" name="host" value={p.id ?? ''} />
+
 // ON/OFF を切り替えるだけのフォーム（JS なしでも動く）
-const Toggle = (p: { action: string; on: boolean; label: string; note: string }) => (
+const Toggle = (p: { action: string; on: boolean; label: string; note: string; host: string | undefined }) => (
   <form method="post" action={p.action} class="toggle-row">
+    <HostField id={p.host} />
     <span>
       {p.label}
       <small class="muted">{p.note}</small>
@@ -60,6 +65,7 @@ export const HostPage = (p: HostProps) => (
               </h2>
               <p class="muted">ゲスト画面の「DJ System」の横に出る名前です。空にすると何も出ません。</p>
               <form method="post" action="/host/session/title" class="copy-row">
+                <HostField id={p.host?.id} />
                 <input id="title" name="title" maxlength={30} value={p.session.title} placeholder="例: 学祭準備・ドライブ" />
                 <button class="primary">保存</button>
               </form>
@@ -130,6 +136,7 @@ export const HostPage = (p: HostProps) => (
                 data-note="今流れている曲は、途中で切り替わります。"
                 data-ok="流す"
               >
+                <HostField id={p.host?.id} />
                 <button class="primary wide">デフォルト曲を最初から流す</button>
               </form>
             </section>
@@ -140,12 +147,14 @@ export const HostPage = (p: HostProps) => (
                 action="/host/session/shuffle"
                 on={Boolean(p.session.shuffle)}
                 label="シャッフル"
+                host={p.host?.id}
                 note="デフォルト曲をばらばらの順で流す"
               />
               <Toggle
                 action="/host/session/auto-resume"
                 on={Boolean(p.session.auto_resume)}
                 label="自動再開"
+                host={p.host?.id}
                 note="デフォルト曲を流し終えて止まったら最初から流し直す"
               />
               <form
@@ -156,6 +165,7 @@ export const HostPage = (p: HostProps) => (
                 data-note="今の URL と QR は使えなくなり、開いている人も入れなくなります。まだ流れていないリクエストの名前も出なくなります。"
                 data-ok="作り直す"
               >
+                <HostField id={p.host?.id} />
                 <button class="danger wide">共有 URL を作り直す</button>
                 <small class="muted">前の URL と QR は使えなくなります。デフォルト曲はそのまま残ります</small>
               </form>
@@ -171,6 +181,7 @@ export const HostPage = (p: HostProps) => (
                 Spotify と連携し直す
               </a>
               <form method="post" action="/host/logout">
+                <HostField id={p.host?.id} />
                 <button class="ghost wide">ログアウト</button>
               </form>
             </section>
@@ -189,6 +200,6 @@ export const HostPage = (p: HostProps) => (
         </div>
       </form>
     </dialog>
-    <script src="/host.js" defer></script>
+    <script src="/host.js" data-host={p.host?.id} defer></script>
   </Layout>
 )
