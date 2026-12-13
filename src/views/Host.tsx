@@ -1,11 +1,11 @@
 import { raw } from 'hono/html'
 import type { Session } from '../player'
+import type { Host } from '../spotify'
 import { Layout } from './Layout'
 
 type HostProps = {
-  connected: boolean
-  authorizedAt?: number
-  account: { id: string; display_name: string | null } | null
+  host: Host | null // ログインしていなければ null
+  connected: boolean // ログインしていて、Spotify の鍵が生きている
   session: Session | null
   shareUrl: string | null
   qrSvg: string | null
@@ -16,9 +16,14 @@ type HostProps = {
 const fmtDate = (ms: number) =>
   new Date(ms).toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', year: 'numeric', month: 'numeric', day: 'numeric' })
 
+// どのホストの画面から送ったか。同じブラウザで別の人がログインし直したあと、開いたままの前の画面から
+// その人のデータを変えないよう、サーバーが今ログインしている人と比べる
+const HostField = (p: { id: string | undefined }) => <input type="hidden" name="host" value={p.id ?? ''} />
+
 // ON/OFF を切り替えるだけのフォーム（JS なしでも動く）
-const Toggle = (p: { action: string; on: boolean; label: string; note: string }) => (
+const Toggle = (p: { action: string; on: boolean; label: string; note: string; host: string | undefined }) => (
   <form method="post" action={p.action} class="toggle-row">
+    <HostField id={p.host} />
     <span>
       {p.label}
       <small class="muted">{p.note}</small>
@@ -41,12 +46,14 @@ export const HostPage = (p: HostProps) => (
 
       {p.message && <p class="notice">{p.message}</p>}
 
-      {!p.connected ? (
+      {!p.host || !p.connected ? (
         <section class="card stack">
-          <h2>Spotify と連携</h2>
-          <p class="muted">再生と曲の追加は、ここで連携したアカウント（Premium）で行います。</p>
-          <a class="button primary" href="/host/spotify">
-            Spotify と連携する
+          <h2>Spotify でログイン</h2>
+          <p class="muted">再生と曲の追加は、ログインした Spotify アカウント（Premium）で行います。</p>
+          <a class="button primary" href="/host/login">
+            {/* Spotify 公式のアイコン（白の単色。形と色は変えない決まり） */}
+            <img class="spotify-icon" src="/spotify-icon.svg" alt="" />
+            Spotify でログイン
           </a>
         </section>
       ) : (
@@ -58,6 +65,7 @@ export const HostPage = (p: HostProps) => (
               </h2>
               <p class="muted">ゲスト画面の「DJ System」の横に出る名前です。空にすると何も出ません。</p>
               <form method="post" action="/host/session/title" class="copy-row">
+                <HostField id={p.host?.id} />
                 <input id="title" name="title" maxlength={30} value={p.session.title} placeholder="例: 学祭準備・ドライブ" />
                 <button class="primary">保存</button>
               </form>
@@ -128,6 +136,7 @@ export const HostPage = (p: HostProps) => (
                 data-note="今流れている曲は、途中で切り替わります。"
                 data-ok="流す"
               >
+                <HostField id={p.host?.id} />
                 <button class="primary wide">デフォルト曲を最初から流す</button>
               </form>
             </section>
@@ -138,12 +147,14 @@ export const HostPage = (p: HostProps) => (
                 action="/host/session/shuffle"
                 on={Boolean(p.session.shuffle)}
                 label="シャッフル"
+                host={p.host?.id}
                 note="デフォルト曲をばらばらの順で流す"
               />
               <Toggle
                 action="/host/session/auto-resume"
                 on={Boolean(p.session.auto_resume)}
                 label="自動再開"
+                host={p.host?.id}
                 note="デフォルト曲を流し終えて止まったら最初から流し直す"
               />
               <form
@@ -154,23 +165,25 @@ export const HostPage = (p: HostProps) => (
                 data-note="今の URL と QR は使えなくなり、開いている人も入れなくなります。まだ流れていないリクエストの名前も出なくなります。"
                 data-ok="作り直す"
               >
+                <HostField id={p.host?.id} />
                 <button class="danger wide">共有 URL を作り直す</button>
                 <small class="muted">前の URL と QR は使えなくなります。デフォルト曲はそのまま残ります</small>
               </form>
               <p class="muted">
                 Spotify のアカウント:{' '}
-                {!p.account
-                  ? '—'
-                  : p.account.display_name && p.account.display_name !== p.account.id
-                    ? `${p.account.display_name}（${p.account.id}）`
-                    : p.account.id}
+                {p.host.display_name && p.host.display_name !== p.host.id ? `${p.host.display_name}（${p.host.id}）` : p.host.id}
               </p>
               <p class="muted">
-                Spotify の連携日: {p.authorizedAt ? fmtDate(p.authorizedAt) : '—'}（6か月で切れるので、その前に連携し直す）
+                Spotify の連携日: {p.host.authorized_at ? fmtDate(p.host.authorized_at) : '—'}（6か月で切れるので、その前に連携し直す）
               </p>
-              <a class="button" href="/host/spotify">
+              <a class="button" href="/host/login">
+                <img class="spotify-icon" src="/spotify-icon.svg" alt="" />
                 Spotify と連携し直す
               </a>
+              <form method="post" action="/host/logout">
+                <HostField id={p.host?.id} />
+                <button class="ghost wide">ログアウト</button>
+              </form>
             </section>
           </div>
         )
@@ -187,6 +200,6 @@ export const HostPage = (p: HostProps) => (
         </div>
       </form>
     </dialog>
-    <script src="/host.js" defer></script>
+    <script src="/host.js" data-host={p.host?.id} defer></script>
   </Layout>
 )

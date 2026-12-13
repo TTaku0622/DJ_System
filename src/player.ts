@@ -5,6 +5,7 @@ import { api, Env, SpotifyError, toTrack, Track } from './spotify'
 
 export type Session = {
   id: string
+  host_id: string // '' は1人用だったころのセッション（scripts/claim-legacy.sh で持ち主に付け替える）
   playlist_id: string
   playlist_name: string
   title: string
@@ -52,46 +53,65 @@ const STALE_MS = 60_000
 // Spotify が返す「次の曲」は先頭20曲まで（公式の説明には無いが、開発者の報告による）
 const QUEUE_LIMIT = 20
 
-let cache: { at: number; value: Playback } | null = null
-let failed: { until: number; error: SpotifyError } | null = null
-let generation = 0
-const loading = new Shared<Playback>()
+// 使い回す再生状態などは、ホスト（Spotify アカウント）ごとに分けて持つ
+type HostCache = {
+  cache: { at: number; value: Playback } | null
+  failed: { until: number; error: SpotifyError } | null // 混み合い（429）以外の失敗。数秒だけ聞き直さない
+  generation: number
+  loading: Shared<Playback>
+  lastView: { sessionId: string; pb: Playback; built: Built } | null
+  building: Shared<Built>
+}
+const caches = new Map<string, HostCache>()
 
-export function invalidatePlayback() {
-  cache = null
-  generation++
-  loading.reset()
-  // 混み合い（429）で待つように言われている間は、聞き直しても断られるだけなので待つ
-  if (failed?.error.status !== 429) failed = null
+// Spotify の回数制限はホストごとではなくアプリ全体で数えるので、混み合い（429）で待つように言われたら全ホストで待つ
+let limited: { until: number; error: SpotifyError } | null = null
+
+function cacheOf(hostId: string): HostCache {
+  let c = caches.get(hostId)
+  if (!c) caches.set(hostId, (c = { cache: null, failed: null, generation: 0, loading: new Shared(), lastView: null, building: new Shared() }))
+  return c
 }
 
-export async function playback(env: Env): Promise<Playback> {
+export function invalidatePlayback(hostId: string) {
+  const c = cacheOf(hostId)
+  c.cache = null
+  c.generation++
+  c.loading.reset()
+  // 混み合い（429）の待ち（limited）はそのまま。聞き直しても断られるだけなので
+  c.failed = null
+}
+
+export async function playback(env: Env, hostId: string): Promise<Playback> {
+  const c = cacheOf(hostId)
   const now = Date.now()
-  if (cache) {
-    const age = now - cache.at
+  if (c.cache) {
+    const age = now - c.cache.at
     // 使い回している間に曲が終わったはずなら、取り直す
-    const ended = cache.value.endsAt !== null && now >= cache.value.endsAt
-    if (age < (ended ? 1000 : CACHE_MS)) return cache.value
+    const ended = c.cache.value.endsAt !== null && now >= c.cache.value.endsAt
+    if (age < (ended ? 1000 : CACHE_MS)) return c.cache.value
   }
   // 混み合っている（429）間は、少し前の状態を出しておく
   const fallback = (e: unknown) => {
-    if (e instanceof SpotifyError && e.status === 429 && cache && now - cache.at < STALE_MS) return cache.value
+    if (e instanceof SpotifyError && e.status === 429 && c.cache && now - c.cache.at < STALE_MS) return c.cache.value
     throw e
   }
   // 失敗した直後に全員が聞き直すと、混み合いが長引くので少し待つ
-  if (failed && now < failed.until) return fallback(failed.error)
-  const result = loading.run(async () => {
-    const mine = generation
+  if (limited && now < limited.until) return fallback(limited.error)
+  if (c.failed && now < c.failed.until) return fallback(c.failed.error)
+  const result = c.loading.run(async () => {
+    const mine = c.generation
     try {
-      const value = await loadPlayback(env)
+      const value = await loadPlayback(env, hostId)
       // 取っている間に曲が追加されたら、その前の状態なので使い回さない
-      if (mine === generation) cache = { at: Date.now(), value }
-      failed = null
+      if (mine === c.generation) c.cache = { at: Date.now(), value }
+      c.failed = null
       return value
     } catch (e) {
-      if (e instanceof SpotifyError) {
-        const wait = e.status === 429 ? Math.min(Math.max(e.retryAfter, 5), 300) * 1000 : CACHE_MS
-        failed = { until: Date.now() + wait, error: e }
+      if (e instanceof SpotifyError && e.status === 429) {
+        limited = { until: Date.now() + Math.min(Math.max(e.retryAfter, 5), 300) * 1000, error: e }
+      } else if (e instanceof SpotifyError) {
+        c.failed = { until: Date.now() + CACHE_MS, error: e }
       }
       throw e
     }
@@ -99,10 +119,10 @@ export async function playback(env: Env): Promise<Playback> {
   return result.catch(fallback)
 }
 
-async function loadPlayback(env: Env): Promise<Playback> {
+async function loadPlayback(env: Env, hostId: string): Promise<Playback> {
   const [state, queue] = await Promise.all([
-    api(env, 'GET', '/me/player'),
-    api(env, 'GET', '/me/player/queue').catch((e) => {
+    api(env, hostId, 'GET', '/me/player'),
+    api(env, hostId, 'GET', '/me/player/queue').catch((e) => {
       // 混み合い（429）を「次の曲なし」と取り違えない
       if (e instanceof SpotifyError && e.status === 429) throw e
       // 再生端末がないときは失敗するので空扱い
@@ -132,12 +152,15 @@ async function loadPlayback(env: Env): Promise<Playback> {
   }
 }
 
-export async function activeSession(env: Env, id?: string): Promise<Session | null> {
-  const sql = id
-    ? 'SELECT * FROM sessions WHERE id = ? AND ended_at IS NULL'
-    : 'SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY created_at DESC LIMIT 1'
-  const stmt = env.DB.prepare(sql)
-  return (id ? stmt.bind(id) : stmt).first<Session>()
+// ゲストが開いた共有 URL のセッション
+export async function activeSession(env: Env, id: string): Promise<Session | null> {
+  return env.DB.prepare('SELECT * FROM sessions WHERE id = ? AND ended_at IS NULL').bind(id).first<Session>()
+}
+
+// そのホストが今共有しているセッション
+export async function hostSession(env: Env, hostId: string): Promise<Session | null> {
+  return env.DB.prepare('SELECT * FROM sessions WHERE host_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1')
+    .bind(hostId).first<Session>()
 }
 
 // ---- デフォルト曲（Spotify のプレイリストは使わず、アプリの中だけに持つ） ----
@@ -146,8 +169,8 @@ export type DefaultTrack = Track & { id: number }
 
 type DefaultRow = { id: number; track_uri: string; track_name: string; artist: string; image_url: string; duration_ms: number }
 
-export async function defaultTracks(env: Env): Promise<DefaultTrack[]> {
-  const { results } = await env.DB.prepare('SELECT * FROM default_tracks ORDER BY id').all<DefaultRow>()
+export async function defaultTracks(env: Env, hostId: string): Promise<DefaultTrack[]> {
+  const { results } = await env.DB.prepare('SELECT * FROM default_tracks WHERE host_id = ? ORDER BY id').bind(hostId).all<DefaultRow>()
   return results.map((r) => ({
     id: r.id,
     uri: r.track_uri,
@@ -159,14 +182,14 @@ export async function defaultTracks(env: Env): Promise<DefaultTrack[]> {
 }
 
 // 末尾に足す。すでに入っている曲は飛ばし、実際に入った曲数を返す
-export async function addDefaultTracks(env: Env, tracks: Track[]): Promise<number> {
+export async function addDefaultTracks(env: Env, hostId: string, tracks: Track[]): Promise<number> {
   if (tracks.length === 0) return 0
   const now = Date.now()
   const stmt = env.DB.prepare(
-    `INSERT OR IGNORE INTO default_tracks (track_uri, track_name, artist, image_url, duration_ms, added_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT OR IGNORE INTO default_tracks (host_id, track_uri, track_name, artist, image_url, duration_ms, added_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   )
-  const results = await env.DB.batch(tracks.map((t) => stmt.bind(t.uri, t.name, t.artist, t.image, t.durationMs, now)))
+  const results = await env.DB.batch(tracks.map((t) => stmt.bind(hostId, t.uri, t.name, t.artist, t.image, t.durationMs, now)))
   return results.reduce((n, r) => n + (r.meta.changes ?? 0), 0)
 }
 
@@ -175,15 +198,16 @@ const MAX_PLAY = 500
 
 // デフォルト曲を最初から流す
 export async function startDefaults(env: Env, session: Session, deviceId: string | null) {
-  const uris = (await defaultTracks(env)).slice(0, MAX_PLAY).map((t) => t.uri)
+  const host = session.host_id
+  const uris = (await defaultTracks(env, host)).slice(0, MAX_PLAY).map((t) => t.uri)
   if (uris.length === 0) throw new Error('NO_DEFAULTS')
   const device = deviceId ? `device_id=${encodeURIComponent(deviceId)}` : ''
   const shuffle = `/me/player/shuffle?state=${session.shuffle ? 'true' : 'false'}${device ? `&${device}` : ''}`
-  const shuffleSet = await api(env, 'PUT', shuffle).then(() => true, () => false)
-  await api(env, 'PUT', `/me/player/play${device ? `?${device}` : ''}`, { uris })
+  const shuffleSet = await api(env, host, 'PUT', shuffle).then(() => true, () => false)
+  await api(env, host, 'PUT', `/me/player/play${device ? `?${device}` : ''}`, { uris })
   // 再生前は端末が止まっていてシャッフル設定に失敗することがあるので、再生後にもう一度
-  if (!shuffleSet) await api(env, 'PUT', shuffle).catch(() => {})
-  invalidatePlayback()
+  if (!shuffleSet) await api(env, host, 'PUT', shuffle).catch(() => {})
+  invalidatePlayback(host)
 }
 
 // ---- 再生済みの記録 ----
@@ -218,7 +242,7 @@ async function markPlayed(env: Env, session: Session, uri: string, queue: string
   let lastId: number | null = null
   if (pending.some((r) => r.track_uri === uri)) {
     // デフォルト曲と同じ曲は、キューにあってもリクエストの分とは限らないので手がかりにしない
-    const defaults = new Set((await defaultTracks(env)).map((t) => t.uri))
+    const defaults = new Set((await defaultTracks(env, session.host_id)).map((t) => t.uri))
     const count = playedCount(pending.map((r) => r.track_uri), uri, queue.filter((u) => !defaults.has(u)))
     // まだ決められない（キューの情報が古いなど）。曲が変わったことにせず、次の確認でもう一度見る
     if (count === 0) return
@@ -345,8 +369,9 @@ export async function addRequest(
   session: Session,
   input: { uri: string; name: string; artist: string; image: string; nickname: string | null; comment: string | null },
 ): Promise<AddResult> {
+  const host = session.host_id
   // 再生状態が取れないときは、追加を止めない
-  const pb = await playback(env).catch(() => null)
+  const pb = await playback(env, host).catch(() => null)
   // 今流れている曲か、まだ待っているリクエストと同じ曲なら重複。流れ終わった曲は、また追加できる
   if (pb?.isPlaying && pb.current?.uri === input.uri) return { duplicate: 'playing', ahead: 0 }
 
@@ -360,7 +385,7 @@ export async function addRequest(
 
     // キューに入れれば、今の曲の後にリクエスト順で必ず流れる。
     // デフォルト曲（プレイリスト）はホストが選んだ曲だけにするので、リクエストはそこに入れない
-    await api(env, 'POST', `/me/player/queue?uri=${encodeURIComponent(input.uri)}`)
+    await api(env, host, 'POST', `/me/player/queue?uri=${encodeURIComponent(input.uri)}`)
     const now = Date.now()
     await env.DB.batch([
       // ホストがキューから消した同じ曲の記録が残っていると、前の人の名前が付いてしまうので片付ける
@@ -371,7 +396,7 @@ export async function addRequest(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(session.id, input.uri, input.name, input.artist, input.image, input.nickname, input.comment, now),
     ])
-    invalidatePlayback()
+    invalidatePlayback(host)
     return { ahead: waiting.length }
   })
   // 追加した人がすぐ画面を閉じても、キューに入れたのに記録だけ無い、ということにならないよう最後まで進める
@@ -399,14 +424,12 @@ type Built = { v: string; view: StateView }
 
 // 同じ再生状態（数秒の使い回し中）なら、記録の読み書きもやり直さない。
 // 画面の更新1回ごとに読んでいると、人数 × 件数で D1 の無料枠（1日500万行）に届いてしまう
-let lastView: { sessionId: string; pb: Playback; built: Built } | null = null
-const building = new Shared<Built>()
-
 // ゲスト画面に出す形にまとめる（リクエストした人の名前・コメントを曲にくっつける）
 export async function stateView(env: Env, session: Session): Promise<State> {
+  const c = cacheOf(session.host_id)
   let pb: Playback
   try {
-    pb = await playback(env)
+    pb = await playback(env, session.host_id)
   } catch (e) {
     if (e instanceof SpotifyError && e.reason === 'NOT_CONNECTED') {
       const notice = 'ホストの Spotify 連携が切れています'
@@ -414,11 +437,11 @@ export async function stateView(env: Env, session: Session): Promise<State> {
     }
     throw e
   }
-  let built = lastView?.pb === pb && lastView.sessionId === session.id ? lastView.built : null
+  let built = c.lastView?.pb === pb && c.lastView.sessionId === session.id ? c.lastView.built : null
   if (!built) {
-    built = await building.run(async () => {
-      const value = await buildView(env, session, pb)
-      lastView = { sessionId: session.id, pb, built: value }
+    built = await c.building.run(async () => {
+      const value = await buildView(env, session, pb, c)
+      c.lastView = { sessionId: session.id, pb, built: value }
       return value
     }, pb)
   }
@@ -432,7 +455,7 @@ async function finish(view: StateView): Promise<Built> {
   return { v: [...hash.slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join(''), view }
 }
 
-async function buildView(env: Env, session: Session, pb: Playback): Promise<Built> {
+async function buildView(env: Env, session: Session, pb: Playback, c: HostCache): Promise<Built> {
   await syncSession(env, session, pb)
 
   // 過去のリクエストは増え続けるので全部は読まず、待っている分と、今の曲の分だけ読む
@@ -455,8 +478,9 @@ async function buildView(env: Env, session: Session, pb: Playback): Promise<Buil
     ...beyond.map((r) => ({ uri: r.track_uri, name: r.track_name, artist: r.artist, image: r.image_url ?? '', request: info(r) })),
   ]
   // キューだけ取れなかったときは、一覧を空にせず前のものを出しておく
-  if (!pb.queue && pb.deviceId && lastView?.sessionId === session.id && lastView.built.view.current?.uri === pb.current?.uri) {
-    next = lastView.built.view.next
+  const last = c.lastView
+  if (!pb.queue && pb.deviceId && last?.sessionId === session.id && last.built.view.current?.uri === pb.current?.uri) {
+    next = last.built.view.next
   }
 
   let notice: string | null = null
