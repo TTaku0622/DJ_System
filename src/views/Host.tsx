@@ -1,11 +1,11 @@
 import { raw } from 'hono/html'
 import type { Session } from '../player'
+import type { Host } from '../spotify'
 import { Layout } from './Layout'
 
 type HostProps = {
-  connected: boolean
-  authorizedAt?: number
-  account: { id: string; display_name: string | null } | null
+  host: Host | null // ログインしていなければ null
+  connected: boolean // ログインしていて、Spotify の鍵が生きている
   session: Session | null
   shareUrl: string | null
   qrSvg: string | null
@@ -41,12 +41,14 @@ export const HostPage = (p: HostProps) => (
 
       {p.message && <p class="notice">{p.message}</p>}
 
-      {!p.connected ? (
+      {!p.host || !p.connected ? (
         <section class="card stack">
-          <h2>Spotify と連携</h2>
-          <p class="muted">再生と曲の追加は、ここで連携したアカウント（Premium）で行います。</p>
-          <a class="button primary" href="/host/spotify">
-            Spotify と連携する
+          <h2>Spotify でログイン</h2>
+          <p class="muted">再生と曲の追加は、ログインした Spotify アカウント（Premium）で行います。</p>
+          <a class="button primary" href="/host/login">
+            {/* Spotify 公式のアイコン（白の単色。形と色は変えない決まり） */}
+            <img class="spotify-icon" src="/spotify-icon.svg" alt="" />
+            Spotify でログイン
           </a>
         </section>
       ) : (
@@ -159,18 +161,18 @@ export const HostPage = (p: HostProps) => (
               </form>
               <p class="muted">
                 Spotify のアカウント:{' '}
-                {!p.account
-                  ? '—'
-                  : p.account.display_name && p.account.display_name !== p.account.id
-                    ? `${p.account.display_name}（${p.account.id}）`
-                    : p.account.id}
+                {p.host.display_name && p.host.display_name !== p.host.id ? `${p.host.display_name}（${p.host.id}）` : p.host.id}
               </p>
               <p class="muted">
-                Spotify の連携日: {p.authorizedAt ? fmtDate(p.authorizedAt) : '—'}（6か月で切れるので、その前に連携し直す）
+                Spotify の連携日: {p.host.authorized_at ? fmtDate(p.host.authorized_at) : '—'}（6か月で切れるので、その前に連携し直す）
               </p>
-              <a class="button" href="/host/spotify">
+              <a class="button" href="/host/login">
+                <img class="spotify-icon" src="/spotify-icon.svg" alt="" />
                 Spotify と連携し直す
               </a>
+              <form method="post" action="/host/logout">
+                <button class="ghost wide">ログアウト</button>
+              </form>
             </section>
           </div>
         )

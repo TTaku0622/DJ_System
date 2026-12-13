@@ -1,13 +1,13 @@
 import { Hono, type Context } from 'hono'
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from 'hono/cookie'
 import qrcode from 'qrcode-generator'
-import { activeSession, addDefaultTracks, addRequest, defaultTracks, invalidatePlayback, playback, Session, startDefaults, stateView, syncSession } from './player'
-import { api, authorizeUrl, Env, exchangeCode, myPlaylists, playlistTracks, searchTracks, SpotifyError, toTrack, tokenStatus } from './spotify'
+import { activeSession, addDefaultTracks, addRequest, defaultTracks, hostSession, invalidatePlayback, playback, Session, startDefaults, stateView, syncSession } from './player'
+import { api, authorizeUrl, Env, Host, login, myPlaylists, playlistTracks, searchTracks, SpotifyError, toTrack } from './spotify'
 import { GuestPage } from './views/Guest'
 import { HostPage } from './views/Host'
 import { MessagePage } from './views/Layout'
 
-type AppEnv = { Bindings: Env; Variables: { session: Session } }
+type AppEnv = { Bindings: Env; Variables: { session: Session; host: Host | null } }
 const app = new Hono<AppEnv>()
 
 const randomId = (bytes: number) => {
@@ -28,59 +28,54 @@ const isHttps = (c: Context) => new URL(c.req.url).protocol === 'https:'
 
 const isTrackUri = (v: unknown): v is string => typeof v === 'string' && /^spotify:track:[A-Za-z0-9]{22}$/.test(v)
 
-// ---- ホスト ----
+// ---- ホスト（Spotify でログインした人） ----
 
-const isHost = async (c: Context<AppEnv>) => (await getSignedCookie(c, c.env.HOST_KEY, 'host')) === '1'
+// ログインした人の Spotify のユーザー ID を、署名つきの cookie で覚えている
+const currentHost = async (c: Context<AppEnv>): Promise<Host | null> => {
+  const id = await getSignedCookie(c, c.env.SESSION_SECRET, 'host')
+  return id ? c.env.DB.prepare('SELECT * FROM hosts WHERE id = ?').bind(id).first<Host>() : null
+}
+
+// ホスト画面でしか使わない（下のミドルウェアでログイン済みを確かめてある）
+const hostOf = (c: Context<AppEnv>) => c.get('host')!
 
 app.get('/', (c) => c.html(<MessagePage title="DJ" message="共有された URL から開いてください。" />))
 
-// ホスト用 URL（/host/enter/<HOST_KEY>）を開くと、このブラウザをホストとして覚える
-app.get('/host/enter/:key', async (c) => {
-  if (c.req.param('key') !== c.env.HOST_KEY) return notHost(c)
-  // Lax: Spotify 連携から戻ったときも送られる。よそのサイトからの POST には付かないのでホスト操作は送らせられない
-  await setSignedCookie(c, 'host', '1', c.env.HOST_KEY, {
-    httpOnly: true,
-    sameSite: 'Lax',
-    secure: isHttps(c),
-    path: '/',
-    maxAge: 60 * 60 * 24 * 90,
-  })
-  return c.redirect('/host')
-})
-
-const notHost = (c: Context<AppEnv>) =>
-  c.html(<MessagePage title="ページが見つかりません" message="ホスト用の URL から開いてください。" />, 404)
-
+// ログインしていなくても開けるのは、ホスト画面（ログインの案内が出る）とログインだけ
 app.use('/host/*', async (c, next) => {
-  if (c.req.path.startsWith('/host/enter/')) return next()
-  if (!(await isHost(c))) return notHost(c)
+  const host = await currentHost(c)
+  c.set('host', host)
+  if (!host && c.req.path !== '/host' && c.req.path !== '/host/login') {
+    return c.req.path.startsWith('/host/api/') ? c.json({ error: 'ログインし直してください' }, 401) : c.redirect('/host')
+  }
   return next()
 })
 
-// 共有中のセッションがなければ作る。設定（シャッフル・自動再開・タイトル）は前回のものを引き継ぐ
-async function ensureSession(env: Env): Promise<Session> {
-  const active = await activeSession(env)
+// 共有中のセッションがなければ作る。設定（シャッフル・自動再開・タイトル）は前回のものを引き継ぐ。
+// 最後に再生を見た時刻と端末も引き継ぐ（URL を作り直した直後、ゲストが誰も開いていなくても Cron が見張れるように）
+async function ensureSession(env: Env, hostId: string): Promise<Session> {
+  const active = await hostSession(env, hostId)
   if (active) return active
-  const last = await env.DB.prepare('SELECT shuffle, auto_resume, title FROM sessions ORDER BY created_at DESC LIMIT 1')
-    .first<Pick<Session, 'shuffle' | 'auto_resume' | 'title'>>()
-  const id = randomId(16)
-  // playlist_id / playlist_name は以前プレイリストを使っていたころの列。今は使わない
+  const last = await env.DB.prepare(
+    'SELECT shuffle, auto_resume, title, last_seen_playing_at, last_device_id FROM sessions WHERE host_id = ? ORDER BY created_at DESC LIMIT 1',
+  ).bind(hostId).first<Pick<Session, 'shuffle' | 'auto_resume' | 'title' | 'last_seen_playing_at' | 'last_device_id'>>()
+  // playlist_id / playlist_name は以前プレイリストを使っていたころの列。今は使わない。
+  // 同時に開かれて先に作られていたら（共有中は1人1つの決まりで）入らないので、そちらを使う
   await env.DB.prepare(
-    `INSERT INTO sessions (id, playlist_id, playlist_name, shuffle, auto_resume, title, created_at) VALUES (?, '', '', ?, ?, ?, ?)`,
-  ).bind(id, last?.shuffle ?? 0, last?.auto_resume ?? 1, last?.title ?? '', Date.now()).run()
-  return (await activeSession(env, id))!
+    `INSERT OR IGNORE INTO sessions (id, host_id, playlist_id, playlist_name, shuffle, auto_resume, title, last_seen_playing_at, last_device_id, created_at)
+     VALUES (?, ?, '', '', ?, ?, ?, ?, ?, ?)`,
+  ).bind(randomId(16), hostId, last?.shuffle ?? 0, last?.auto_resume ?? 1, last?.title ?? '', last?.last_seen_playing_at ?? null,
+    last?.last_device_id ?? null, Date.now()).run()
+  return (await hostSession(env, hostId))!
 }
 
 app.get('/host', async (c) => {
-  const status = await tokenStatus(c.env)
-  let message = c.req.query('msg') ?? null
+  const host = c.get('host')
+  const connected = Boolean(host?.refresh_token)
+  let message = c.req.query('msg') ?? (host && !connected ? 'Spotify の連携が切れました。ログインし直してください' : null)
   let session: Session | null = null
-  // どのアカウントで連携しているかを出す。取れなくてもホスト画面は開く
-  const me = status.connected
-    ? api<{ id: string; display_name: string | null }>(c.env, 'GET', '/me').catch(() => null)
-    : null
-  if (status.connected) {
-    session = await ensureSession(c.env).catch((e) => {
+  if (host && connected) {
+    session = await ensureSession(c.env, host.id).catch((e) => {
       message = `準備できませんでした（${e.message}）`
       return null
     })
@@ -96,13 +91,10 @@ app.get('/host', async (c) => {
     qrSvg = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true })
     qrImage = qr.createDataURL(16, 4) // 保存用（GIF）。余白は QR の決まりどおり4マス
   }
-  const account = await me
-  const latest = await tokenStatus(c.env) // 準備中に連携切れが分かった場合に反映
   return c.html(
     <HostPage
-      connected={latest.connected}
-      authorizedAt={latest.authorizedAt}
-      account={account}
+      host={host}
+      connected={connected}
       session={session}
       shareUrl={shareUrl}
       qrSvg={qrSvg}
@@ -112,46 +104,62 @@ app.get('/host', async (c) => {
   )
 })
 
-app.get('/host/spotify', (c) => {
+app.get('/host/login', (c) => {
   const state = randomId(16)
   // Spotify からの戻りはサイトをまたぐ遷移なので Lax にする
   setCookie(c, 'oauth_state', state, { httpOnly: true, sameSite: 'Lax', secure: isHttps(c), path: '/', maxAge: 600 })
   return c.redirect(authorizeUrl(c.env, `${baseUrl(c)}/callback`, state))
 })
 
+// Spotify から戻ってきたところ。state の cookie で、自分で始めたログインだけを受け付ける
+// （よそのサイトから別の人のアカウントでログインさせられないように）
 app.get('/callback', async (c) => {
-  // ホスト以外が自分のアカウントの認可コードを持ち込んで、連携を入れ替えられないようにする
-  // （host の cookie は Lax なので、Spotify から戻ってきたときも送られる）
-  if (!(await isHost(c))) return notHost(c)
   const state = getCookie(c, 'oauth_state')
   deleteCookie(c, 'oauth_state', { path: '/' })
   const code = c.req.query('code')
   if (!state || state !== c.req.query('state') || !code) {
-    return c.html(<MessagePage title="連携できませんでした" message="もう一度ホスト画面からやり直してください。" />, 400)
+    return c.html(<MessagePage title="ログインできませんでした" message="もう一度ホスト画面からやり直してください。" />, 400)
   }
+  let result: Awaited<ReturnType<typeof login>>
   try {
-    // 連携を始めたときと同じ戻り先を渡す（TryCloudflare 経由なら https://…trycloudflare.com/callback）
-    await exchangeCode(c.env, code, `${baseUrl(c)}/callback`)
+    // ログインを始めたときと同じ戻り先を渡す（TryCloudflare 経由なら https://…trycloudflare.com/callback）
+    result = await login(c.env, code, `${baseUrl(c)}/callback`)
   } catch (e) {
     if (!(e instanceof SpotifyError)) throw e
-    console.error('spotify link failed', e)
+    console.error('spotify login failed', e)
     const reason = e.status === 403
       ? 'このアカウントは Spotify に断られました。User Management に登録されているか確かめてください'
       : `Spotify でエラーが起きました（${e.status}）。少し待ってもう一度試してください`
-    const kept = (await tokenStatus(c.env)).connected ? '。今までの連携はそのままです' : ''
-    return c.redirect('/host?msg=' + encodeURIComponent(`連携できませんでした。${reason}${kept}`))
+    return c.redirect('/host?msg=' + encodeURIComponent(`ログインできませんでした。${reason}`))
   }
-  invalidatePlayback()
-  return c.redirect('/host?msg=' + encodeURIComponent('Spotify と連携しました'))
+  // Lax: Spotify から戻ったときも送られる。よそのサイトからの POST には付かないのでホスト操作は送らせられない
+  await setSignedCookie(c, 'host', result.id, c.env.SESSION_SECRET, {
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: isHttps(c),
+    path: '/',
+    maxAge: 60 * 60 * 24 * 90,
+  })
+  invalidatePlayback(result.id)
+  const msg = result.legacy === 'failed'
+    ? 'ログインしました。前のデータ（1人用だったころのデフォルト曲・共有 URL）を引き継げるか確かめられませんでした。前に連携していた人は、少し待ってからログインし直してください'
+    : 'ログインしました'
+  return c.redirect('/host?msg=' + encodeURIComponent(msg))
+})
+
+app.post('/host/logout', (c) => {
+  deleteCookie(c, 'host', { path: '/' })
+  return c.redirect('/host')
 })
 
 app.post('/host/session/play', async (c) => {
-  const session = await activeSession(c.env)
+  const host = hostOf(c)
+  const session = await hostSession(c.env, host.id)
   if (!session) return c.redirect('/host')
   let msg = 'デフォルト曲を流しました'
   try {
-    invalidatePlayback()
-    const pb = await playback(c.env)
+    invalidatePlayback(host.id)
+    const pb = await playback(c.env, host.id)
     await startDefaults(c.env, session, pb.deviceId ?? session.last_device_id)
   } catch (e) {
     if (e instanceof Error && e.message === 'NO_DEFAULTS') msg = 'デフォルト曲がまだありません。曲を追加してから押してください'
@@ -164,31 +172,32 @@ app.post('/host/session/play', async (c) => {
 
 app.post('/host/session/auto-resume', async (c) => {
   const form = await c.req.formData()
-  await c.env.DB.prepare('UPDATE sessions SET auto_resume = ? WHERE ended_at IS NULL')
-    .bind(form.get('value') === '1' ? 1 : 0).run()
+  await c.env.DB.prepare('UPDATE sessions SET auto_resume = ? WHERE host_id = ? AND ended_at IS NULL')
+    .bind(form.get('value') === '1' ? 1 : 0, hostOf(c).id).run()
   return c.redirect('/host')
 })
 
 app.post('/host/session/shuffle', async (c) => {
   const form = await c.req.formData()
   const on = form.get('value') === '1'
-  await c.env.DB.prepare('UPDATE sessions SET shuffle = ? WHERE ended_at IS NULL').bind(on ? 1 : 0).run()
+  const host = hostOf(c)
+  await c.env.DB.prepare('UPDATE sessions SET shuffle = ? WHERE host_id = ? AND ended_at IS NULL').bind(on ? 1 : 0, host.id).run()
   // 再生中ならすぐ反映する。端末がなければ次に流すときに反映される
-  await api(c.env, 'PUT', `/me/player/shuffle?state=${on}`).catch(() => {})
-  invalidatePlayback()
+  await api(c.env, host.id, 'PUT', `/me/player/shuffle?state=${on}`).catch(() => {})
+  invalidatePlayback(host.id)
   return c.redirect('/host')
 })
 
 app.post('/host/session/title', async (c) => {
   const form = await c.req.formData()
   const title = String(form.get('title') ?? '').trim().slice(0, 30)
-  await c.env.DB.prepare('UPDATE sessions SET title = ? WHERE ended_at IS NULL').bind(title).run()
+  await c.env.DB.prepare('UPDATE sessions SET title = ? WHERE host_id = ? AND ended_at IS NULL').bind(title, hostOf(c).id).run()
   return c.redirect('/host?msg=' + encodeURIComponent(title ? `タイトルを「${title}」にしました` : 'タイトルを消しました'))
 })
 
 // 今の URL を無効にして新しい URL にする（デフォルト曲はそのまま）
 app.post('/host/session/renew', async (c) => {
-  await c.env.DB.prepare('UPDATE sessions SET ended_at = ? WHERE ended_at IS NULL').bind(Date.now()).run()
+  await c.env.DB.prepare('UPDATE sessions SET ended_at = ? WHERE host_id = ? AND ended_at IS NULL').bind(Date.now(), hostOf(c).id).run()
   return c.redirect('/host?msg=' + encodeURIComponent('新しい URL にしました。前の URL は使えません'))
 })
 
@@ -199,32 +208,33 @@ app.use('/host/api/*', async (c, next) => {
   if (c.req.method === 'POST' && !c.req.header('content-type')?.startsWith('application/json')) {
     return c.json({ error: 'bad request' }, 400)
   }
-  const session = await activeSession(c.env)
+  const session = await hostSession(c.env, hostOf(c).id)
   if (!session) return c.json({ error: 'セッションがありません' }, 404)
   c.set('session', session)
   return next()
 })
 
-app.get('/host/api/default', async (c) => c.json({ tracks: await defaultTracks(c.env) }))
+app.get('/host/api/default', async (c) => c.json({ tracks: await defaultTracks(c.env, hostOf(c).id) }))
 
 app.get('/host/api/search', async (c) => {
   const q = (c.req.query('q') ?? '').trim().slice(0, 100)
   if (!q) return c.json({ tracks: [] })
-  return c.json({ tracks: await searchTracks(c.env, q) })
+  return c.json({ tracks: await searchTracks(c.env, hostOf(c).id, q) })
 })
 
 app.post('/host/api/default', async (c) => {
   const body = await c.req.json<{ uri?: unknown }>().catch(() => ({}) as { uri?: unknown })
   if (!isTrackUri(body.uri)) return c.json({ error: 'bad track' }, 400)
   // 曲名などは Spotify から取り直す（1曲ずつの取得は 2026-02 以降も使える）
-  const track = toTrack(await api(c.env, 'GET', `/tracks/${body.uri.split(':')[2]}?market=JP`))
+  const host = hostOf(c)
+  const track = toTrack(await api(c.env, host.id, 'GET', `/tracks/${body.uri.split(':')[2]}?market=JP`))
   if (!track) return c.json({ error: 'bad track' }, 400)
-  const added = await addDefaultTracks(c.env, [track])
+  const added = await addDefaultTracks(c.env, host.id, [track])
   return c.json({ added })
 })
 
 // まとめて入れる元のプレイリスト（読むだけで、Spotify 側は書き換えない）
-app.get('/host/api/playlists', async (c) => c.json({ playlists: await myPlaylists(c.env) }))
+app.get('/host/api/playlists', async (c) => c.json({ playlists: await myPlaylists(c.env, hostOf(c).id) }))
 
 // 選んだプレイリストの曲を、デフォルト曲の末尾にまとめて入れる。すでに入っている曲は飛ばす
 app.post('/host/api/default/import', async (c) => {
@@ -232,16 +242,18 @@ app.post('/host/api/default/import', async (c) => {
   const from = body.playlistId
   if (typeof from !== 'string' || !/^[A-Za-z0-9]{22}$/.test(from)) return c.json({ error: 'bad playlist' }, 400)
   // ローカルファイルの曲（spotify:local:...）は Spotify から流せないので除く
-  const source = (await playlistTracks(c.env, from, 500)).filter((t) => isTrackUri(t.uri))
+  const host = hostOf(c)
+  const source = (await playlistTracks(c.env, host.id, from, 500)).filter((t) => isTrackUri(t.uri))
   const unique = [...new Map(source.map((t) => [t.uri, t])).values()]
-  const added = await addDefaultTracks(c.env, unique)
+  const added = await addDefaultTracks(c.env, host.id, unique)
   return c.json({ added, skipped: unique.length - added })
 })
 
 app.post('/host/api/default/remove', async (c) => {
   const body = await c.req.json<{ id?: unknown }>().catch(() => ({}) as { id?: unknown })
   if (typeof body.id !== 'number') return c.json({ error: 'bad track' }, 400)
-  await c.env.DB.prepare('DELETE FROM default_tracks WHERE id = ?').bind(body.id).run()
+  // 自分の曲だけ消せる（ほかのホストの曲の番号を送られても消さない）
+  await c.env.DB.prepare('DELETE FROM default_tracks WHERE id = ? AND host_id = ?').bind(body.id, hostOf(c).id).run()
   return c.json({ ok: true })
 })
 
@@ -279,7 +291,7 @@ app.get('/api/s/:id/state', async (c) => {
 app.get('/api/s/:id/search', async (c) => {
   const q = (c.req.query('q') ?? '').trim().slice(0, 100)
   if (!q) return c.json({ tracks: [] })
-  return c.json({ tracks: await searchTracks(c.env, q) })
+  return c.json({ tracks: await searchTracks(c.env, c.get('session').host_id, q) })
 })
 
 // 絵文字の途中で切れないよう、1文字ずつ数えて切る
@@ -339,9 +351,15 @@ export default {
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(
       (async () => {
-        const session = await activeSession(env)
-        if (!session || !(await tokenStatus(env)).connected) return
-        await syncSession(env, session, await playback(env))
+        // 連携が生きているホストの、ここ12時間に再生していたセッションだけ見る
+        // （使っていない人の Spotify まで毎分聞いて、回数の枠を減らさないように）
+        const { results } = await env.DB.prepare(
+          `SELECT s.* FROM sessions s JOIN hosts h ON h.id = s.host_id
+           WHERE s.ended_at IS NULL AND h.refresh_token IS NOT NULL AND s.last_seen_playing_at > ?`,
+        ).bind(Date.now() - 12 * 60 * 60_000).all<Session>()
+        await Promise.all(
+          results.map(async (s) => syncSession(env, s, await playback(env, s.host_id)).catch((e) => console.error('cron failed', e))),
+        )
       })().catch((e) => console.error('cron failed', e)),
     )
   },

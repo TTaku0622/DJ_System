@@ -75,6 +75,8 @@ button:disabled { opacity: .5; }
 .ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .danger { background: transparent; border-color: rgb(255 92 122 / .4); color: var(--danger); }
 .wide { width: 100%; }
+/* Spotify のアイコンは 21px 以上、まわりにアイコンの高さの半分（12px）を空ける決まり（ボタンの gap 6px ＋ 6px） */
+.spotify-icon { flex: none; width: 24px; height: 24px; margin-right: 6px; }
 
 .notice {
   margin: 8px 0 12px; padding: 12px 14px; border-radius: 12px;
