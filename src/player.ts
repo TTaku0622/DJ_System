@@ -483,10 +483,7 @@ async function buildView(env: Env, session: Session, pb: Playback, c: HostCache)
     next = last.built.view.next
   }
 
-  let notice: string | null = null
-  if (!pb.deviceId) notice = 'ホストの端末で Spotify が開かれていません'
-  // デフォルト曲は曲を直接指定して流すので context が無い。context があるならアルバムなど別のものを流している
-  else if (pb.contextUri) notice = 'デフォルト曲以外（アルバムやプレイリスト）を再生中です'
+  const notice = pb.deviceId ? null : 'ホストの端末で Spotify が開かれていません'
 
   return finish({
     isPlaying: pb.isPlaying,
