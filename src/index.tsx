@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono'
 import { deleteCookie, getCookie, getSignedCookie, setCookie, setSignedCookie } from 'hono/cookie'
 import qrcode from 'qrcode-generator'
-import { activeSession, addDefaultTracks, addRequest, defaultTracks, hostSession, invalidatePlayback, playback, Session, startDefaults, stateView, syncSession } from './player'
+import { activeSession, addDefaultTracks, addRequest, defaultTracks, hostSession, invalidatePlayback, playback, removeRequest, Session, startDefaults, stateView, syncSession } from './player'
 import { api, authorizeUrl, Env, Host, login, myPlaylists, playlistTracks, searchTracks, SpotifyError, toTrack } from './spotify'
 import { GuestPage } from './views/Guest'
 import { HostPage } from './views/Host'
@@ -10,9 +10,19 @@ import { MessagePage } from './views/Layout'
 type AppEnv = { Bindings: Env; Variables: { session: Session; host: Host | null } }
 const app = new Hono<AppEnv>()
 
-const randomId = (bytes: number) => {
-  const buf = crypto.getRandomValues(new Uint8Array(bytes))
-  return btoa(String.fromCharCode(...buf)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const base64url = (buf: Uint8Array) => btoa(String.fromCharCode(...buf)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const randomId = (bytes: number) => base64url(crypto.getRandomValues(new Uint8Array(bytes)))
+
+// メンター用 URL の鍵。共有 URL ごとに決まり（作り直すと変わる）、SESSION_SECRET を知らないと作れない
+const mentorKey = async (env: Env, sessionId: string) => {
+  const enc = new TextEncoder()
+  const key = await crypto.subtle.importKey('raw', enc.encode(env.SESSION_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  return base64url(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`mentor:${sessionId}`))).slice(0, 16))
+}
+const isMentor = async (env: Env, sessionId: string, given: string | undefined) => {
+  if (!given || !env.SESSION_SECRET) return false
+  const [a, b] = [given, await mentorKey(env, sessionId)].map((s) => new TextEncoder().encode(s))
+  return a.byteLength === b.byteLength && crypto.subtle.timingSafeEqual(a, b)
 }
 
 // TryCloudflare 経由でも共有 URL が正しくなるよう、転送元のホスト名を優先する
@@ -96,10 +106,12 @@ app.get('/host', async (c) => {
     })
   }
   let shareUrl: string | null = null
+  let mentorUrl: string | null = null
   let qrSvg: string | null = null
   let qrImage: string | null = null
   if (session) {
     shareUrl = `${baseUrl(c)}/s/${session.id}`
+    mentorUrl = `${shareUrl}/m/${await mentorKey(c.env, session.id)}`
     const qr = qrcode(0, 'M')
     qr.addData(shareUrl)
     qr.make()
@@ -112,6 +124,7 @@ app.get('/host', async (c) => {
       connected={connected}
       session={session}
       shareUrl={shareUrl}
+      mentorUrl={mentorUrl}
       qrSvg={qrSvg}
       qrImage={qrImage}
       message={message}
@@ -284,6 +297,14 @@ app.get('/s/:id', async (c) => {
   return c.html(<GuestPage session={session} />)
 })
 
+// メンター用: ゲスト画面に、リクエストを消すボタンが付く
+app.get('/s/:id/m/:key', async (c) => {
+  const session = await activeSession(c.env, c.req.param('id'))
+  const key = c.req.param('key')
+  if (!session || !(await isMentor(c.env, session.id, key))) return ended(c)
+  return c.html(<GuestPage session={session} mentorKey={key} />)
+})
+
 app.use('/api/s/:id/*', async (c, next) => {
   const session = await activeSession(c.env, c.req.param('id'))
   if (!session) return c.json({ error: 'ended' }, 404)
@@ -344,6 +365,18 @@ app.post('/api/s/:id/requests', async (c) => {
     }
     throw e
   }
+})
+
+app.post('/api/s/:id/remove', async (c) => {
+  if (!c.req.header('content-type')?.startsWith('application/json')) return c.json({ error: 'bad request' }, 400)
+  const session = c.get('session')
+  if (!(await isMentor(c.env, session.id, c.req.header('x-mentor-key')))) {
+    return c.json({ error: 'メンター用の URL から開き直してください' }, 403)
+  }
+  const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>)
+  if (!Number.isSafeInteger(body.id)) return c.json({ error: 'bad request' }, 400)
+  await removeRequest(c.env, session, body.id as number)
+  return c.json({ ok: true })
 })
 
 app.onError((e, c) => {

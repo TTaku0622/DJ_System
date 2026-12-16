@@ -131,6 +131,7 @@ button:disabled { opacity: .5; }
   background: color-mix(in srgb, var(--accent) 22%, var(--surface)); font-size: 14px; overflow-wrap: anywhere;
 }
 .req svg { flex: none; width: 16px; height: 16px; color: var(--accent); filter: brightness(1.4); }
+.req button { flex: none; margin-left: auto; }
 .now.switching > * { animation: swap .5s ease; }
 @keyframes swap { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 body.guest::before {

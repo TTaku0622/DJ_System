@@ -36,15 +36,18 @@ export type Playback = {
 }
 
 type RequestRow = {
+  id: number
   track_uri: string
   track_name: string
   artist: string
   image_url: string | null
   nickname: string | null
   comment: string | null
+  removed_at: number | null
 }
 
-export type RequestInfo = { nickname: string | null; comment: string | null }
+// id はメンター用の画面で消すときに使う
+export type RequestInfo = { id: number; nickname: string | null; comment: string | null }
 
 // ゲストが何人いても Spotify への問い合わせが増えないよう、数秒だけ使い回す
 const CACHE_MS = 4000
@@ -236,10 +239,11 @@ export function playedCount(pending: string[], current: string, queue: string[])
 // 曲が変わったら、その曲のリクエスト（と、見逃したそれより前の分）を再生済みにする
 async function markPlayed(env: Env, session: Session, uri: string, queue: string[]) {
   const { results: pending } = await env.DB.prepare(
-    'SELECT id, track_uri FROM requests WHERE session_id = ? AND played_at IS NULL ORDER BY id',
-  ).bind(session.id).all<{ id: number; track_uri: string }>()
+    'SELECT id, track_uri, removed_at FROM requests WHERE session_id = ? AND played_at IS NULL ORDER BY id',
+  ).bind(session.id).all<{ id: number; track_uri: string; removed_at: number | null }>()
 
   let lastId: number | null = null
+  let removed = false
   if (pending.some((r) => r.track_uri === uri)) {
     // デフォルト曲と同じ曲は、キューにあってもリクエストの分とは限らないので手がかりにしない
     const defaults = new Set((await defaultTracks(env, session.host_id)).map((t) => t.uri))
@@ -247,6 +251,7 @@ async function markPlayed(env: Env, session: Session, uri: string, queue: string
     // まだ決められない（キューの情報が古いなど）。曲が変わったことにせず、次の確認でもう一度見る
     if (count === 0) return
     lastId = pending[count - 1].id
+    removed = pending[count - 1].removed_at !== null
   }
 
   // 同時に何人も画面を開いていても、1回の曲の変わり目で処理するのは1回だけにする。
@@ -257,6 +262,29 @@ async function markPlayed(env: Env, session: Session, uri: string, queue: string
   if (!meta.changes || lastId === null) return
   await env.DB.prepare('UPDATE requests SET played_at = ? WHERE session_id = ? AND played_at IS NULL AND id <= ?')
     .bind(Date.now(), session.id, lastId).run()
+  // メンターが消したリクエストが流れ始めたら、すぐ次へ飛ばす（上の UPDATE で、曲の変わり目1回につき1回だけ）
+  if (removed) await skipTrack(env, session.host_id).catch((e) => console.error('skip removed failed', e))
+}
+
+async function skipTrack(env: Env, hostId: string) {
+  await api(env, hostId, 'POST', '/me/player/next')
+  invalidatePlayback(hostId)
+}
+
+// メンター用の画面からリクエストを消す。Spotify のキューからは1曲だけ消せないので、
+// 一覧から隠しておき、流れ始めたら飛ばす（markPlayed）。今流れている曲ならすぐ飛ばす
+export async function removeRequest(env: Env, session: Session, id: number): Promise<boolean> {
+  const row = await env.DB.prepare(
+    'UPDATE requests SET removed_at = ? WHERE id = ? AND session_id = ? AND removed_at IS NULL RETURNING track_uri',
+  ).bind(Date.now(), id, session.id).first<{ track_uri: string }>()
+  // 2人が同時に押しても、飛ばすのは1回だけ
+  if (!row) return false
+  if (session.current_request_id === id) {
+    const pb = await playback(env, session.host_id).catch(() => null)
+    if (pb?.current?.uri === row.track_uri) await skipTrack(env, session.host_id)
+  }
+  invalidatePlayback(session.host_id)
+  return true
 }
 
 // ポーリングと Cron の両方から呼ぶ。再生済みの記録と、止まったときの自動再開
@@ -461,7 +489,7 @@ async function buildView(env: Env, session: Session, pb: Playback, c: HostCache)
   // 過去のリクエストは増え続けるので全部は読まず、待っている分と、今の曲の分だけ読む
   const [waiting, playing] = await env.DB.batch<RequestRow>([
     env.DB.prepare(
-      `SELECT track_uri, track_name, artist, image_url, nickname, comment FROM requests
+      `SELECT id, track_uri, track_name, artist, image_url, nickname, comment, removed_at FROM requests
        WHERE session_id = ? AND played_at IS NULL ORDER BY id`,
     ).bind(session.id),
     env.DB.prepare(
@@ -469,13 +497,19 @@ async function buildView(env: Env, session: Session, pb: Playback, c: HostCache)
     ).bind(session.id, pb.current?.uri ?? ''),
   ])
 
-  const info = (r: RequestRow | undefined): RequestInfo | null => (r ? { nickname: r.nickname, comment: r.comment } : null)
+  const info = (r: RequestRow | undefined): RequestInfo | null =>
+    r ? { id: r.id, nickname: r.nickname, comment: r.comment } : null
 
-  // Spotify が返した「次の曲」の後ろに、見えている範囲より先のリクエストをつなぐ
+  // Spotify が返した「次の曲」の後ろに、見えている範囲より先のリクエストをつなぐ。
+  // メンターが消したリクエストは、並びを合わせるのには使うが、一覧には出さない
   const { matched, beyond } = matchQueue(waiting.results, pb.next.map((t) => t.uri), pb.more && pb.repeat !== 'track')
   let next: NextTrack[] = [
-    ...pb.next.map((t, i) => ({ uri: t.uri, name: t.name, artist: t.artist, image: t.image, request: info(matched[i]) })),
-    ...beyond.map((r) => ({ uri: r.track_uri, name: r.track_name, artist: r.artist, image: r.image_url ?? '', request: info(r) })),
+    ...pb.next.flatMap((t, i) =>
+      matched[i]?.removed_at ? [] : [{ uri: t.uri, name: t.name, artist: t.artist, image: t.image, request: info(matched[i]) }],
+    ),
+    ...beyond
+      .filter((r) => !r.removed_at)
+      .map((r) => ({ uri: r.track_uri, name: r.track_name, artist: r.artist, image: r.image_url ?? '', request: info(r) })),
   ]
   // キューだけ取れなかったときは、一覧を空にせず前のものを出しておく
   const last = c.lastView

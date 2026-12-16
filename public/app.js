@@ -105,6 +105,28 @@ function setAccent(color) {
 // ---- 再生状態 ----
 let currentUri // まだ一度も描いていないときは undefined（null は「再生していない」）
 
+// メンター用 URL で開いたときだけ、リクエストを消せる（流れている曲なら飛ばす）
+const MENTOR = root.dataset.mentor
+let nowTrack = null
+async function removeRequest(t, button) {
+  button.disabled = true
+  try {
+    await call('/remove', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-mentor-key': MENTOR },
+      body: JSON.stringify({ id: t.request.id }),
+    })
+    toast(`「${t.name}」を削除しました`)
+    setTimeout(poll, 800)
+  } catch (err) {
+    button.disabled = false
+    toast(shown(err, '削除できませんでした'), true)
+  }
+}
+$('now-remove')?.addEventListener('click', (ev) => nowTrack?.request && removeRequest(nowTrack, ev.currentTarget))
+const removeButton = (t) =>
+  el('button', { type: 'button', class: 'ghost', 'aria-label': `${t.name} を削除`, text: '削除', onclick: (ev) => removeRequest(t, ev.currentTarget) })
+
 function trackRow(t, extra) {
   return el('li', { class: 'track' },
     art(t.image),
@@ -135,7 +157,9 @@ function render(state) {
     $('now-title').textContent = c ? c.name : '再生していません'
     $('now-artist').textContent = c?.artist ?? ''
     applyAccent(c?.image)
+    if (MENTOR) $('now-remove').disabled = false
   }
+  nowTrack = c
   $('now').classList.toggle('playing', state.isPlaying)
   $('now-label').textContent = state.isPlaying ? 'NOW PLAYING' : 'PAUSED'
   $('now-req').hidden = !c?.request
@@ -151,7 +175,7 @@ function renderNext(state) {
   for (const t of state.next) {
     let key = JSON.stringify(t)
     while (made.has(key)) key += '+' // 同じ曲が2回並ぶとき
-    made.set(key, rows.get(key) ?? trackRow(t))
+    made.set(key, rows.get(key) ?? trackRow(t, MENTOR && t.request ? removeButton(t) : undefined))
   }
   if (made.size === 0) {
     const text = state.repeat === 'track' ? 'この曲をくり返し再生中です' : 'まだありません。上の検索から曲を追加できます'
