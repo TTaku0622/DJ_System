@@ -1,10 +1,10 @@
 import type { Session } from '../player'
 import { Layout } from './Layout'
 
-// ゲスト画面。中身は public/app.js がポーリングで埋める
-export const GuestPage = (props: { session: Session }) => (
+// ゲスト画面。中身は public/app.js がポーリングで埋める。mentorKey があればメンター用（リクエストを消せる）
+export const GuestPage = (props: { session: Session; mentorKey?: string }) => (
   <Layout title={props.session.title ? `DJ System · ${props.session.title}` : 'DJ System'} bodyClass="guest">
-    <main class="app" data-session={props.session.id}>
+    <main class="app" data-session={props.session.id} data-mentor={props.mentorKey}>
       <header class="topbar">
         <span class="brand">
           <span class="dot" id="live-dot"></span>DJ System
@@ -33,6 +33,11 @@ export const GuestPage = (props: { session: Session }) => (
             <path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" />
           </svg>
           <span id="now-req-text"></span>
+          {props.mentorKey && (
+            <button type="button" class="ghost" id="now-remove">
+              削除
+            </button>
+          )}
         </p>
       </section>
 
