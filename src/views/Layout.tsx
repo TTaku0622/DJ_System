@@ -19,11 +19,12 @@ export const Layout = (props: { title: string; bodyClass?: string; children: Chi
   </>
 )
 
-export const MessagePage = (props: { title: string; message: string }) => (
+export const MessagePage = (props: { title: string; message?: string; script?: string }) => (
   <Layout title={props.title} bodyClass="center">
     <main class="card message">
       <h1>{props.title}</h1>
-      <p>{props.message}</p>
+      {props.message && <p>{props.message}</p>}
     </main>
+    {props.script && <script src={props.script} defer></script>}
   </Layout>
 )

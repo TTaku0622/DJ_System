@@ -44,12 +44,7 @@ export const GuestPage = (props: { session: Session; mentorKey?: string }) => (
       <div class="guest-main">
       <p class="notice" id="notice" hidden></p>
 
-      {/* ホストがリクエストの受付を止めている間は、検索欄の代わりにこれを出す（開いたあとの切り替えは app.js） */}
-      <p class="notice" id="closed" hidden={Boolean(props.session.accepting)}>
-        今はリクエストを受け付けていません
-      </p>
-
-      <form class="searchbar" id="search-form" role="search" hidden={!props.session.accepting}>
+      <form class="searchbar" id="search-form" role="search">
         <input type="search" id="q" placeholder="曲名・アーティストで検索" enterkeyhint="search" autocomplete="off" />
         <button type="submit" class="primary">検索</button>
       </form>

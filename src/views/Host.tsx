@@ -160,7 +160,7 @@ export const HostPage = (p: HostProps) => (
                 on={Boolean(p.session.accepting)}
                 label="リクエスト受付"
                 host={p.host?.id}
-                note="OFF にすると、ゲスト画面から曲を追加できなくなる"
+                note="OFF にすると、共有 URL を開いても「受け付けていません」のページが出る"
               />
               <Toggle
                 action="/host/session/shuffle"

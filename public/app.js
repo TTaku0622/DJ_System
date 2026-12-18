@@ -139,17 +139,14 @@ function trackRow(t, extra) {
 }
 
 function render(state) {
+  // ホストがリクエストの受付を止めたら、開き直して「受け付けていません」のページにする（メンター用の画面はそのまま）
+  if (state.accepting === false && !MENTOR) return location.reload()
   $('live-dot').classList.toggle('on', state.isPlaying)
   // ホストがタイトルを変えたら、開いたままの画面にも反映する
   $('session-title').textContent = state.title
   const notice = $('notice')
   notice.hidden = !state.notice
   notice.textContent = state.notice ?? ''
-  // ホストがリクエストの受付を止めたら、検索欄を隠して案内を出す
-  const closed = state.accepting === false
-  if (closed && !$('search-form').hidden) closeResults()
-  $('search-form').hidden = closed
-  $('closed').hidden = !closed
 
   const c = state.current
   if ((c?.uri ?? null) !== currentUri) {
