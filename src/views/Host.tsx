@@ -21,8 +21,8 @@ const fmtDate = (ms: number) =>
 // その人のデータを変えないよう、サーバーが今ログインしている人と比べる
 const HostField = (p: { id: string | undefined }) => <input type="hidden" name="host" value={p.id ?? ''} />
 
-// ON/OFF を切り替えるだけのフォーム（JS なしでも動く）。words を渡すと、ボタンに ON/OFF の代わりにその言葉を出す
-const Toggle = (p: { action: string; on: boolean; label: string; note: string; host: string | undefined; words?: [on: string, off: string] }) => (
+// ON/OFF を切り替えるだけのフォーム（JS なしでも動く）
+const Toggle = (p: { action: string; on: boolean; label: string; note: string; host: string | undefined }) => (
   <form method="post" action={p.action} class="toggle-row">
     <HostField id={p.host} />
     <span>
@@ -31,8 +31,27 @@ const Toggle = (p: { action: string; on: boolean; label: string; note: string; h
     </span>
     <input type="hidden" name="value" value={p.on ? '0' : '1'} />
     <button class={p.on ? 'switch on' : 'switch'} aria-label={`${p.label}の切り替え`}>
-      {p.on ? (p.words?.[0] ?? 'ON') : (p.words?.[1] ?? 'OFF')}
+      {p.on ? 'ON' : 'OFF'}
     </button>
+  </form>
+)
+
+// リクエスト受付。今の状態は名前の横に出し、ボタンには押すとどうなるかを書く（ボタンの言葉が「今の状態」か「押した後」か迷わないように）
+const AcceptingRow = (p: { on: boolean; host: string | undefined }) => (
+  <form method="post" action="/host/session/accepting" class="toggle-row">
+    <HostField id={p.host} />
+    <span>
+      <span class="state-line">
+        リクエスト受付
+        <span class="state">
+          <span class={p.on ? 'dot on' : 'dot'}></span>
+          {p.on ? '受付中' : '停止中'}
+        </span>
+      </span>
+      <small class="muted">停止中は、共有 URL を開いても「受け付けていません」のページが出る</small>
+    </span>
+    <input type="hidden" name="value" value={p.on ? '0' : '1'} />
+    <button class="switch">{p.on ? '停止する' : '再開する'}</button>
   </form>
 )
 
@@ -155,14 +174,7 @@ export const HostPage = (p: HostProps) => (
 
             <section class="card stack settings">
               <h2>設定</h2>
-              <Toggle
-                action="/host/session/accepting"
-                on={Boolean(p.session.accepting)}
-                label="リクエスト受付"
-                host={p.host?.id}
-                words={['受付中', '停止中']}
-                note="停止中は、共有 URL を開いても「受け付けていません」のページが出る"
-              />
+              <AcceptingRow on={Boolean(p.session.accepting)} host={p.host?.id} />
               <Toggle
                 action="/host/session/shuffle"
                 on={Boolean(p.session.shuffle)}

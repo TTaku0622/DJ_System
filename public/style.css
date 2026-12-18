@@ -206,7 +206,10 @@ body.host .app { padding-bottom: 32px; }
 .copy-row button { flex: none; white-space: nowrap; }
 .copy-row input { font-size: 14px !important; }
 .toggle-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.toggle-row span { display: flex; flex-direction: column; }
+.toggle-row > span { display: flex; flex-direction: column; }
+.state-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.state { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.state .dot { flex: none; }
 .switch { min-width: 72px; border-radius: 999px; white-space: nowrap; flex: none; }
 .switch.on { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
 .title-card h2 label { display: inline; color: var(--text); font-size: inherit; }
