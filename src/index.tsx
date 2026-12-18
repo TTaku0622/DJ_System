@@ -352,7 +352,7 @@ const cleanImage = (v: unknown) => (typeof v === 'string' && /^https:\/\/[\w.-]+
 app.post('/api/s/:id/requests', async (c) => {
   // JSON 以外は受け付けない（よそのサイトのフォームから勝手に追加させないため）
   if (!c.req.header('content-type')?.startsWith('application/json')) return c.json({ error: 'bad request' }, 400)
-  if (!c.get('session').accepting) return c.json({ error: '今はリクエストを受け付けていません' }, 403)
+  if (!c.get('session').accepting) return c.json({ error: '現在リクエストを受け付けていません' }, 403)
   const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>)
   const uri = body.uri
   if (!isTrackUri(uri)) return c.json({ error: 'bad track' }, 400)
