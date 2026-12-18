@@ -156,6 +156,13 @@ export const HostPage = (p: HostProps) => (
             <section class="card stack settings">
               <h2>設定</h2>
               <Toggle
+                action="/host/session/accepting"
+                on={Boolean(p.session.accepting)}
+                label="リクエスト受付"
+                host={p.host?.id}
+                note="OFF にすると、ゲスト画面から曲を追加できなくなる"
+              />
+              <Toggle
                 action="/host/session/shuffle"
                 on={Boolean(p.session.shuffle)}
                 label="シャッフル"

@@ -145,6 +145,11 @@ function render(state) {
   const notice = $('notice')
   notice.hidden = !state.notice
   notice.textContent = state.notice ?? ''
+  // ホストがリクエストの受付を止めたら、検索欄を隠して案内を出す
+  const closed = state.accepting === false
+  if (closed && !$('search-form').hidden) closeResults()
+  $('search-form').hidden = closed
+  $('closed').hidden = !closed
 
   const c = state.current
   if ((c?.uri ?? null) !== currentUri) {
