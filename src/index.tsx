@@ -78,21 +78,21 @@ app.use('/host/*', async (c, next) => {
   return next()
 })
 
-// 共有中のセッションがなければ作る。設定（シャッフル・自動再開・タイトル）は前回（直前に閉じたもの）から引き継ぐ。
+// 共有中のセッションがなければ作る。設定（シャッフル・自動再開・タイトル・リクエスト受付）は前回（直前に閉じたもの）から引き継ぐ。
 // 作った順で選ぶと、claim-legacy.sh が閉じたログイン時の使い捨ての URL（前の URL より後に作られた）を選んでしまう。
 // 最後に再生を見た時刻と端末も引き継ぐ（URL を作り直した直後、ゲストが誰も開いていなくても Cron が見張れるように）
 async function ensureSession(env: Env, hostId: string): Promise<Session> {
   const active = await hostSession(env, hostId)
   if (active) return active
   const last = await env.DB.prepare(
-    'SELECT shuffle, auto_resume, title, last_seen_playing_at, last_device_id FROM sessions WHERE host_id = ? ORDER BY ended_at DESC LIMIT 1',
-  ).bind(hostId).first<Pick<Session, 'shuffle' | 'auto_resume' | 'title' | 'last_seen_playing_at' | 'last_device_id'>>()
+    'SELECT shuffle, auto_resume, accepting, title, last_seen_playing_at, last_device_id FROM sessions WHERE host_id = ? ORDER BY ended_at DESC LIMIT 1',
+  ).bind(hostId).first<Pick<Session, 'shuffle' | 'auto_resume' | 'accepting' | 'title' | 'last_seen_playing_at' | 'last_device_id'>>()
   // playlist_id / playlist_name は以前プレイリストを使っていたころの列。今は使わない。
   // 同時に開かれて先に作られていたら（共有中は1人1つの決まりで）入らないので、そちらを使う
   await env.DB.prepare(
-    `INSERT OR IGNORE INTO sessions (id, host_id, playlist_id, playlist_name, shuffle, auto_resume, title, last_seen_playing_at, last_device_id, created_at)
-     VALUES (?, ?, '', '', ?, ?, ?, ?, ?, ?)`,
-  ).bind(randomId(16), hostId, last?.shuffle ?? 0, last?.auto_resume ?? 1, last?.title ?? '', last?.last_seen_playing_at ?? null,
+    `INSERT OR IGNORE INTO sessions (id, host_id, playlist_id, playlist_name, shuffle, auto_resume, accepting, title, last_seen_playing_at, last_device_id, created_at)
+     VALUES (?, ?, '', '', ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(randomId(16), hostId, last?.shuffle ?? 0, last?.auto_resume ?? 1, last?.accepting ?? 1, last?.title ?? '', last?.last_seen_playing_at ?? null,
     last?.last_device_id ?? null, Date.now()).run()
   return (await hostSession(env, hostId))!
 }
@@ -205,6 +205,13 @@ app.post('/host/session/play', async (c) => {
 app.post('/host/session/auto-resume', async (c) => {
   const form = await c.req.formData()
   await c.env.DB.prepare('UPDATE sessions SET auto_resume = ? WHERE host_id = ? AND ended_at IS NULL')
+    .bind(form.get('value') === '1' ? 1 : 0, hostOf(c).id).run()
+  return c.redirect('/host')
+})
+
+app.post('/host/session/accepting', async (c) => {
+  const form = await c.req.formData()
+  await c.env.DB.prepare('UPDATE sessions SET accepting = ? WHERE host_id = ? AND ended_at IS NULL')
     .bind(form.get('value') === '1' ? 1 : 0, hostOf(c).id).run()
   return c.redirect('/host')
 })
@@ -343,6 +350,7 @@ const cleanImage = (v: unknown) => (typeof v === 'string' && /^https:\/\/[\w.-]+
 app.post('/api/s/:id/requests', async (c) => {
   // JSON 以外は受け付けない（よそのサイトのフォームから勝手に追加させないため）
   if (!c.req.header('content-type')?.startsWith('application/json')) return c.json({ error: 'bad request' }, 400)
+  if (!c.get('session').accepting) return c.json({ error: '今はリクエストを受け付けていません' }, 403)
   const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>)
   const uri = body.uri
   if (!isTrackUri(uri)) return c.json({ error: 'bad track' }, 400)

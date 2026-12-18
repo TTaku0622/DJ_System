@@ -11,6 +11,7 @@ export type Session = {
   title: string
   shuffle: number
   auto_resume: number
+  accepting: number // 1＝リクエスト受付中、0＝止めている
   last_seen_playing_at: number | null
   last_device_id: string | null
   last_track_uri: string | null
@@ -442,6 +443,7 @@ export type StateView = {
   next: NextTrack[]
   repeat: Playback['repeat']
   title: string
+  accepting: boolean
   notice: string | null
 }
 
@@ -461,7 +463,7 @@ export async function stateView(env: Env, session: Session): Promise<State> {
   } catch (e) {
     if (e instanceof SpotifyError && e.reason === 'NOT_CONNECTED') {
       const notice = 'ホストの Spotify 連携が切れています'
-      return { ...(await finish({ isPlaying: false, current: null, next: [], repeat: 'off', title: session.title, notice })), endsInMs: null }
+      return { ...(await finish({ isPlaying: false, current: null, next: [], repeat: 'off', title: session.title, accepting: Boolean(session.accepting), notice })), endsInMs: null }
     }
     throw e
   }
@@ -473,8 +475,11 @@ export async function stateView(env: Env, session: Session): Promise<State> {
       return value
     }, pb)
   }
-  // タイトルはホストが変えたらすぐ出す
-  if (built.view.title !== session.title) built = await finish({ ...built.view, title: session.title })
+  // タイトルと受付の ON/OFF は、ホストが変えたらすぐ出す
+  const accepting = Boolean(session.accepting)
+  if (built.view.title !== session.title || built.view.accepting !== accepting) {
+    built = await finish({ ...built.view, title: session.title, accepting })
+  }
   return { ...built, endsInMs: pb.endsAt === null ? null : Math.max(0, pb.endsAt - Date.now()) }
 }
 
@@ -525,6 +530,7 @@ async function buildView(env: Env, session: Session, pb: Playback, c: HostCache)
     next,
     repeat: pb.repeat,
     title: session.title,
+    accepting: Boolean(session.accepting),
     notice,
   })
 }
