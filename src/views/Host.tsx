@@ -92,13 +92,17 @@ export const HostPage = (p: HostProps) => (
               <a class="button" href={`/s/${p.session.id}`} target="_blank">
                 ゲスト画面を開く
               </a>
-              <p class="muted">メンター用 URL（リクエスト曲を削除できます）</p>
-              <div class="copy-row">
-                <input readonly value={p.mentorUrl ?? ''} id="mentor-url" />
-                <button type="button" class="ghost" data-copy="mentor-url">
-                  コピー
-                </button>
-              </div>
+              {p.mentorUrl && (
+                <>
+                  <p class="muted">メンター用 URL（リクエスト曲を削除できます）</p>
+                  <div class="copy-row">
+                    <input readonly value={p.mentorUrl} id="mentor-url" />
+                    <button type="button" class="ghost" data-copy="mentor-url">
+                      コピー
+                    </button>
+                  </div>
+                </>
+              )}
             </section>
 
             <section class="card stack defaults" id="defaults">

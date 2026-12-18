@@ -13,6 +13,9 @@ const app = new Hono<AppEnv>()
 const base64url = (buf: Uint8Array) => btoa(String.fromCharCode(...buf)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 const randomId = (bytes: number) => base64url(crypto.getRandomValues(new Uint8Array(bytes)))
 
+// メンター用 URL（リクエスト曲の削除）は止めてある。true にすると、ホスト画面の URL・削除ページ・削除 API がそろって戻る
+const MENTOR_ENABLED = false
+
 // メンター用 URL の鍵。共有 URL ごとに決まり（作り直すと変わる）、SESSION_SECRET を知らないと作れない
 const mentorKey = async (env: Env, sessionId: string) => {
   const enc = new TextEncoder()
@@ -20,7 +23,7 @@ const mentorKey = async (env: Env, sessionId: string) => {
   return base64url(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`mentor:${sessionId}`))).slice(0, 16))
 }
 const isMentor = async (env: Env, sessionId: string, given: string | undefined) => {
-  if (!given || !env.SESSION_SECRET) return false
+  if (!MENTOR_ENABLED || !given || !env.SESSION_SECRET) return false
   const [a, b] = [given, await mentorKey(env, sessionId)].map((s) => new TextEncoder().encode(s))
   return a.byteLength === b.byteLength && crypto.subtle.timingSafeEqual(a, b)
 }
@@ -111,7 +114,7 @@ app.get('/host', async (c) => {
   let qrImage: string | null = null
   if (session) {
     shareUrl = `${baseUrl(c)}/s/${session.id}`
-    mentorUrl = `${shareUrl}/m/${await mentorKey(c.env, session.id)}`
+    if (MENTOR_ENABLED) mentorUrl = `${shareUrl}/m/${await mentorKey(c.env, session.id)}`
     const qr = qrcode(0, 'M')
     qr.addData(shareUrl)
     qr.make()
