@@ -207,7 +207,7 @@ body.host .app { padding-bottom: 32px; }
 .copy-row input { font-size: 14px !important; }
 .toggle-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .toggle-row span { display: flex; flex-direction: column; }
-.switch { min-width: 72px; border-radius: 999px; }
+.switch { min-width: 72px; border-radius: 999px; white-space: nowrap; flex: none; }
 .switch.on { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
 .title-card h2 label { display: inline; color: var(--text); font-size: inherit; }
 .import { border: 1px solid var(--line); border-radius: 14px; padding: 0 14px; }

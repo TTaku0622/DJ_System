@@ -21,8 +21,8 @@ const fmtDate = (ms: number) =>
 // その人のデータを変えないよう、サーバーが今ログインしている人と比べる
 const HostField = (p: { id: string | undefined }) => <input type="hidden" name="host" value={p.id ?? ''} />
 
-// ON/OFF を切り替えるだけのフォーム（JS なしでも動く）
-const Toggle = (p: { action: string; on: boolean; label: string; note: string; host: string | undefined }) => (
+// ON/OFF を切り替えるだけのフォーム（JS なしでも動く）。words を渡すと、ボタンに ON/OFF の代わりにその言葉を出す
+const Toggle = (p: { action: string; on: boolean; label: string; note: string; host: string | undefined; words?: [on: string, off: string] }) => (
   <form method="post" action={p.action} class="toggle-row">
     <HostField id={p.host} />
     <span>
@@ -31,7 +31,7 @@ const Toggle = (p: { action: string; on: boolean; label: string; note: string; h
     </span>
     <input type="hidden" name="value" value={p.on ? '0' : '1'} />
     <button class={p.on ? 'switch on' : 'switch'} aria-label={`${p.label}の切り替え`}>
-      {p.on ? 'ON' : 'OFF'}
+      {p.on ? (p.words?.[0] ?? 'ON') : (p.words?.[1] ?? 'OFF')}
     </button>
   </form>
 )
@@ -160,7 +160,8 @@ export const HostPage = (p: HostProps) => (
                 on={Boolean(p.session.accepting)}
                 label="リクエスト受付"
                 host={p.host?.id}
-                note="OFF にすると、共有 URL を開いても「受け付けていません」のページが出る"
+                words={['受付中', '停止中']}
+                note="停止中は、共有 URL を開いても「受け付けていません」のページが出る"
               />
               <Toggle
                 action="/host/session/shuffle"
