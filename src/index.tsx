@@ -305,7 +305,7 @@ app.get('/s/:id', async (c) => {
   const session = await activeSession(c.env, c.req.param('id'))
   if (!session) return ended(c)
   // 受付を止めている間は、ゲスト画面の代わりにこのページを出す（URL はそのまま。ON に戻ると closed.js が開き直す）
-  if (!session.accepting) return c.html(<MessagePage title="今はリクエストを受け付けていません" script="/closed.js" />)
+  if (!session.accepting) return c.html(<MessagePage title="現在リクエストを受け付けていません" script="/closed.js" />)
   return c.html(<GuestPage session={session} />)
 })
 
